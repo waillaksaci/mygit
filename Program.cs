@@ -6,6 +6,19 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        try
+        {
+            return Dispatch(args);
+        }
+        catch (MyGitException ex)
+        {
+            Console.Error.WriteLine($"fatal: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int Dispatch(string[] args)
+    {
         if (args.Length == 0)
         {
             PrintUsage();
@@ -15,6 +28,8 @@ internal static class Program
         return args[0] switch
         {
             "init" => InitCommand.Execute(args.Length > 1 ? args[1] : null),
+            "hash-object" => HashObjectCommand.Execute(args[1..]),
+            "cat-file" => CatFileCommand.Execute(args[1..]),
             _ => UnknownCommand(args[0]),
         };
     }
@@ -31,6 +46,8 @@ internal static class Program
             usage: mygit <command> [<args>]
 
             Commands:
-              init [<path>]   Create an empty mygit repository
+              init [<path>]              Create an empty mygit repository
+              hash-object [-w] <file>    Print a file's object hash, -w also stores it
+              cat-file [-t|-s|-p] <hash> Print an object's type, size, or content
             """);
 }

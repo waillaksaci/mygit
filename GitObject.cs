@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -12,6 +14,9 @@ public static class GitObject
     public const string Blob = "blob";
     public const string Tree = "tree";
     public const string Commit = "commit";
+
+    /// <summary>Length of a hex object id.</summary>
+    public const int HashLength = 40;
 
     /// <summary>
     /// Builds the loose-object representation: the header followed by the raw payload.
@@ -39,4 +44,105 @@ public static class GitObject
     /// </summary>
     public static string HashSerialized(ReadOnlySpan<byte> store) =>
         Convert.ToHexStringLower(SHA1.HashData(store));
+
+    /// <summary>
+    /// Splits a serialized object back into its type and payload, reading the header as bytes:
+    /// content is arbitrary binary and must never be routed through a string decoder.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The header is missing, unreadable, or lies about the length.</exception>
+    public static (string Type, byte[] Content) Deserialize(ReadOnlySpan<byte> store)
+    {
+        var space = store.IndexOf((byte)' ');
+        if (space < 0)
+        {
+            throw new InvalidDataException("object header has no type separator");
+        }
+
+        var terminator = store.IndexOf((byte)0);
+        if (terminator < space)
+        {
+            throw new InvalidDataException("object header has no terminator");
+        }
+
+        // Only the header is decoded, and only as ASCII. The payload stays bytes.
+        var type = Encoding.ASCII.GetString(store[..space]);
+        var declaredLength = Encoding.ASCII.GetString(store[(space + 1)..terminator]);
+
+        if (!int.TryParse(declaredLength, NumberStyles.None, CultureInfo.InvariantCulture, out var length))
+        {
+            throw new InvalidDataException($"object header has an unreadable length '{declaredLength}'");
+        }
+
+        var content = store[(terminator + 1)..];
+        if (content.Length != length)
+        {
+            throw new InvalidDataException($"object header declares {length} bytes but holds {content.Length}");
+        }
+
+        return (type, content.ToArray());
+    }
+
+    /// <summary>
+    /// Whether <paramref name="hash"/> is a well-formed object id: exactly 40 lowercase hex digits.
+    /// </summary>
+    public static bool IsValidHash(ReadOnlySpan<char> hash)
+    {
+        if (hash.Length != HashLength)
+        {
+            return false;
+        }
+
+        foreach (var c in hash)
+        {
+            if (!char.IsAsciiHexDigitLower(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>zlib's encoding of an empty payload: header, one empty block, Adler-32 of nothing.</summary>
+    private static ReadOnlySpan<byte> EmptyZLibStream => [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
+
+    /// <summary>
+    /// zlib-compresses a serialized object. Git's loose object files are zlib streams
+    /// (RFC 1950, header <c>78 9c</c>), not raw deflate.
+    /// </summary>
+    public static byte[] Compress(ReadOnlySpan<byte> serialized)
+    {
+        // ZLibStream creates its deflater on the first write and emits nothing at all when
+        // no bytes are written, which is not a valid stream. Empty input takes the canonical
+        // RFC 1950 encoding instead; everything else goes through ZLibStream normally.
+        if (serialized.IsEmpty)
+        {
+            return [.. EmptyZLibStream];
+        }
+
+        using var output = new MemoryStream();
+
+        using (var zlib = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            zlib.Write(serialized);
+        }
+
+        // The stream must be disposed before ToArray: disposal flushes the final block.
+        return output.ToArray();
+    }
+
+    /// <summary>
+    /// Inflates a loose object file's bytes back to <c>&lt;type&gt; &lt;length&gt;\0&lt;content&gt;</c>.
+    /// </summary>
+    /// <exception cref="InvalidDataException">Not a valid zlib stream.</exception>
+    public static byte[] Decompress(ReadOnlySpan<byte> compressed)
+    {
+        using var input = new MemoryStream(compressed.ToArray());
+        using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+        using var output = new MemoryStream();
+
+        zlib.CopyTo(output);
+
+        return output.ToArray();
+    }
 }

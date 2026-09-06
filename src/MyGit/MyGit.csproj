@@ -11,4 +11,10 @@
     <AssemblyName>mygit</AssemblyName>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- The test project asserts on internals (path helpers, index parsing). Nothing is
+         widened to public just to be testable. -->
+    <InternalsVisibleTo Include="MyGit.Tests" />
+  </ItemGroup>
+
 </Project>

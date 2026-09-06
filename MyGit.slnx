@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/MyGit/MyGit.csproj" />
+  <Project Path="MyGit.Tests/MyGit.Tests.csproj" />
+</Solution>

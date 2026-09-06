@@ -1,0 +1,12 @@
+tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+parent a4306ab3895218b023914551e1405477efd8c747
+author Wail <wail@example.com> 1788692601 +0300
+committer Wail <wail@example.com> 1788692601 +0300
+encoding ISO-8859-1
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ iQEzBAABCAAdFiEEfake+signature+bytes+here+for+testing+only=
+ =abcd
+ -----END PGP SIGNATURE-----
+
+signed commit

@@ -31,6 +31,7 @@ internal static class Program
             "hash-object" => HashObjectCommand.Execute(args[1..]),
             "cat-file" => CatFileCommand.Execute(args[1..]),
             "add" => AddCommand.Execute(args[1..]),
+            "write-tree" => WriteTreeCommand.Execute(args[1..]),
             _ => UnknownCommand(args[0]),
         };
     }
@@ -51,5 +52,6 @@ internal static class Program
               hash-object [-w] <file>    Print a file's object hash, -w also stores it
               cat-file [-t|-s|-p] <hash> Print an object's type, size, or content
               add <file>...              Stage files' contents
+              write-tree                 Write the index out as tree objects
             """);
 }

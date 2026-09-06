@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
+using MyGit.Objects;
 
 namespace MyGit;
 
@@ -401,6 +402,87 @@ public static class Repository
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Writes the tree objects described by the index and returns the root tree's hash.
+    /// </summary>
+    /// <remarks>
+    /// The index is flat (<c>a/b/c.txt</c>); a tree is one directory deep. This rebuilds the
+    /// directory structure in memory, then writes it depth-first, children before parents: a
+    /// parent's entry has to carry its child's hash, which does not exist until the child is
+    /// stored. An empty index still produces one (empty) tree.
+    /// </remarks>
+    /// <exception cref="MyGitException">No repository, or the index cannot form a tree.</exception>
+    public static string WriteTreeFromIndex()
+    {
+        var root = new DirectoryNode();
+
+        foreach (var entry in ReadIndex())
+        {
+            var segments = entry.Path.Split('/');
+            var node = root;
+
+            for (var i = 0; i < segments.Length - 1; i++)
+            {
+                if (node.Files.ContainsKey(segments[i]))
+                {
+                    throw new MyGitException($"cannot build tree: '{entry.Path}' is both a file and a directory");
+                }
+
+                if (!node.Directories.TryGetValue(segments[i], out var child))
+                {
+                    child = new DirectoryNode();
+                    node.Directories[segments[i]] = child;
+                }
+
+                node = child;
+            }
+
+            var name = segments[^1];
+            if (node.Directories.ContainsKey(name))
+            {
+                throw new MyGitException($"cannot build tree: '{entry.Path}' is both a file and a directory");
+            }
+
+            node.Files[name] = entry.Hash;
+        }
+
+        return WriteTree(root);
+    }
+
+    /// <summary>
+    /// Stores one directory as a tree object, having stored its subdirectories first.
+    /// </summary>
+    private static string WriteTree(DirectoryNode node)
+    {
+        var entries = new List<TreeEntry>(node.Files.Count + node.Directories.Count);
+
+        foreach (var (name, hash) in node.Files)
+        {
+            entries.Add(new TreeEntry(Tree.FileMode, name, hash));
+        }
+
+        foreach (var (name, child) in node.Directories)
+        {
+            // Child-before-parent is not incidental here: the recursive call is an argument,
+            // so it is evaluated - and the child object written - before this entry exists,
+            // and the parent's own WriteObject below runs only once every child has a hash.
+            // Hoisting this call into a separate pass, or reordering the writes so a parent
+            // is stored first, breaks the format: a parent entry carries its child's 20 hash
+            // bytes, which cannot be known until the child is serialised.
+            entries.Add(new TreeEntry(Tree.DirectoryMode, name, WriteTree(child)));
+        }
+
+        return WriteObject(GitObject.Tree, Tree.Serialize(entries));
+    }
+
+    /// <summary>One directory while a tree is being assembled. Order is Tree.Serialize's job.</summary>
+    private sealed class DirectoryNode
+    {
+        public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
+
+        public Dictionary<string, DirectoryNode> Directories { get; } = new(StringComparer.Ordinal);
     }
 
     // ---- path helpers: no other type builds a path ----

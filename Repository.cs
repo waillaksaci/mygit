@@ -20,6 +20,9 @@ public static class Repository
     private static readonly Comparison<IndexEntry> ByPath =
         static (left, right) => Utf8NameComparer.CompareNames(left.Path, right.Path);
 
+    /// <summary>HEAD is symbolic: it names a ref rather than holding a hash.</summary>
+    private const string SymbolicRefPrefix = "ref: ";
+
     private const string DefaultBranch = "main";
     private const string DefaultBranchRef = $"refs/heads/{DefaultBranch}";
     private const string HeadContent = $"ref: {DefaultBranchRef}\n";
@@ -332,7 +335,7 @@ public static class Repository
                 throw new MyGitException($"corrupt index: invalid hash on line {number}");
             }
 
-            if (!IsValidIndexPath(entryPath))
+            if (!IsSafeRelativePath(entryPath))
             {
                 throw new MyGitException($"corrupt index: invalid path on line {number}");
             }
@@ -384,9 +387,11 @@ public static class Repository
     }
 
     /// <summary>
-    /// Whether a path is acceptable in the index: relative, <c>/</c>-separated, no <c>..</c>.
+    /// Whether a <c>/</c>-separated path is safe to resolve inside the repository: relative,
+    /// no <c>..</c> segment, no empty segment. Used for index paths and for ref names, which
+    /// both come from files on disk and both end up joined onto the repository root.
     /// </summary>
-    private static bool IsValidIndexPath(string path)
+    private static bool IsSafeRelativePath(string path)
     {
         if (path.Length == 0 || path.Contains('\\') || path.StartsWith('/') || Path.IsPathRooted(path))
         {
@@ -483,6 +488,107 @@ public static class Repository
         public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
 
         public Dictionary<string, DirectoryNode> Directories { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Reads the ref that <c>HEAD</c> points at, for example <c>refs/heads/main</c>.
+    /// </summary>
+    /// <exception cref="MyGitException">No repository, or HEAD is not a symbolic ref.</exception>
+    public static string ReadHeadRef()
+    {
+        var root = Find();
+        var text = ReadTextFile(HeadPath(root), "HEAD");
+
+        if (!text.StartsWith(SymbolicRefPrefix, StringComparison.Ordinal))
+        {
+            // A bare hash here would be a detached HEAD. Rejecting beats half-supporting it.
+            throw new MyGitException("corrupt HEAD");
+        }
+
+        var refPath = text[SymbolicRefPrefix.Length..].Trim();
+
+        if (refPath.Length == 0 || !IsSafeRelativePath(refPath))
+        {
+            throw new MyGitException("corrupt HEAD");
+        }
+
+        return refPath;
+    }
+
+    /// <summary>
+    /// Reads the hash a ref points at, or null when the ref does not exist yet - which is the
+    /// state of <c>refs/heads/main</c> in a repository with no commits, not an error.
+    /// </summary>
+    /// <exception cref="MyGitException">No repository, or the ref does not hold a hash.</exception>
+    public static string? ReadRef(string refPath)
+    {
+        var root = Find();
+        var path = RefPath(root, refPath);
+
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        // Only the trailing newline comes off: a stray '\r' or space must fail validation
+        // rather than be tidied away.
+        var hash = ReadTextFile(path, $"ref: {refPath}").TrimEnd('\n');
+
+        if (!GitObject.IsValidHash(hash))
+        {
+            throw new MyGitException($"corrupt ref: {refPath}");
+        }
+
+        return hash;
+    }
+
+    /// <summary>
+    /// Points a ref at <paramref name="hash"/>, creating intermediate directories.
+    /// </summary>
+    /// <exception cref="MyGitException">No repository, or the ref could not be written.</exception>
+    public static void WriteRef(string refPath, string hash)
+    {
+        if (!GitObject.IsValidHash(hash))
+        {
+            throw new MyGitException($"refusing to point {refPath} at an invalid hash '{hash}'");
+        }
+
+        var root = Find();
+        var path = RefPath(root, refPath);
+        var directory = Path.GetDirectoryName(path)!;
+        var temporary = Path.Combine(GitDir(root), $"tmp_ref_{Guid.NewGuid():N}");
+
+        try
+        {
+            // refs/heads exists from init, but a branch name containing '/' adds a level.
+            Directory.CreateDirectory(directory);
+
+            File.WriteAllText(temporary, hash + '\n', Utf8NoBom);
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot write ref {refPath}: {ex.Message}");
+        }
+        finally
+        {
+            TryDelete(temporary);
+        }
+    }
+
+    /// <summary>The commit HEAD currently points at, or null in a repository with no commits.</summary>
+    public static string? ResolveHead() => ReadRef(ReadHeadRef());
+
+    private static string ReadTextFile(string path, string label)
+    {
+        try
+        {
+            return File.ReadAllText(path, Utf8NoBom);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot read {label}: {ex.Message}");
+        }
     }
 
     // ---- path helpers: no other type builds a path ----

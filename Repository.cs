@@ -491,6 +491,32 @@ public static class Repository
     }
 
     /// <summary>
+    /// Loads a commit object and parses it.
+    /// </summary>
+    /// <exception cref="MyGitException">
+    /// The object is missing, is not a commit, or does not parse.
+    /// </exception>
+    public static Commit ReadCommit(string hash)
+    {
+        var (type, content) = ReadObject(hash);
+
+        if (type != GitObject.Commit)
+        {
+            throw new MyGitException($"object {hash} is a {type}, not a commit");
+        }
+
+        try
+        {
+            return Commit.Deserialize(content);
+        }
+        catch (InvalidDataException ex)
+        {
+            // Deserialize reports what is wrong; only this layer knows which object it was.
+            throw new MyGitException($"corrupt commit {hash}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Reads the ref that <c>HEAD</c> points at, for example <c>refs/heads/main</c>.
     /// </summary>
     /// <exception cref="MyGitException">No repository, or HEAD is not a symbolic ref.</exception>

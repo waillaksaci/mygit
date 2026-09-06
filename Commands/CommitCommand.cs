@@ -45,7 +45,7 @@ public static class CommitCommand
         var parent = Repository.ReadRef(branch);
 
         var who = Signature.FromEnvironment();
-        var commit = new Commit(tree, parent is null ? [] : [parent], who, who, message);
+        var commit = new Commit(tree, parent is null ? [] : [parent], who, who, [], message);
 
         var hash = Repository.WriteObject(GitObject.Commit, Commit.Serialize(commit));
 

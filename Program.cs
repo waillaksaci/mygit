@@ -33,6 +33,7 @@ internal static class Program
             "add" => AddCommand.Execute(args[1..]),
             "write-tree" => WriteTreeCommand.Execute(args[1..]),
             "commit" => CommitCommand.Execute(args[1..]),
+            "log" => LogCommand.Execute(args[1..]),
             _ => UnknownCommand(args[0]),
         };
     }
@@ -55,5 +56,6 @@ internal static class Program
               add <file>...              Stage files' contents
               write-tree                 Write the index out as tree objects
               commit -m <message>        Record the index as a new commit
+              log                        Show commit history from HEAD
             """);
 }

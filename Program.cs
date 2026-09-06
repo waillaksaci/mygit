@@ -30,6 +30,7 @@ internal static class Program
             "init" => InitCommand.Execute(args.Length > 1 ? args[1] : null),
             "hash-object" => HashObjectCommand.Execute(args[1..]),
             "cat-file" => CatFileCommand.Execute(args[1..]),
+            "add" => AddCommand.Execute(args[1..]),
             _ => UnknownCommand(args[0]),
         };
     }
@@ -49,5 +50,6 @@ internal static class Program
               init [<path>]              Create an empty mygit repository
               hash-object [-w] <file>    Print a file's object hash, -w also stores it
               cat-file [-t|-s|-p] <hash> Print an object's type, size, or content
+              add <file>...              Stage files' contents
             """);
 }

@@ -1,4 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Text;
 
 namespace MyGit;
 
@@ -9,6 +11,13 @@ namespace MyGit;
 public static class Repository
 {
     public const string GitDirName = ".mygit";
+
+    /// <summary>UTF-8 with no byte order mark: the encoding for every file mygit writes.</summary>
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    /// <summary>Index order: bytewise over UTF-8, shared with tree serialisation.</summary>
+    private static readonly Comparison<IndexEntry> ByPath =
+        static (left, right) => Utf8NameComparer.CompareNames(left.Path, right.Path);
 
     private const string DefaultBranch = "main";
     private const string DefaultBranchRef = $"refs/heads/{DefaultBranch}";
@@ -215,6 +224,185 @@ public static class Repository
         }
     }
 
+    /// <summary>
+    /// Verifies that a working-tree path can be staged: it exists, and it is a file.
+    /// </summary>
+    /// <exception cref="MyGitException">The path is a directory or does not exist.</exception>
+    public static void RequireWorkingFile(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            throw new MyGitException($"'{path}' is a directory (not supported yet)");
+        }
+
+        if (!File.Exists(path))
+        {
+            throw new MyGitException($"pathspec '{path}' did not match any files");
+        }
+    }
+
+    /// <summary>
+    /// Converts a user-supplied path - relative to their current directory, which may be any
+    /// subdirectory of the repository - into the repo-root-relative, <c>/</c>-separated form
+    /// the index stores.
+    /// </summary>
+    /// <exception cref="MyGitException">No repository, or the path lies outside it.</exception>
+    public static string NormalizePath(string path)
+    {
+        var root = Find();
+        var full = ResolvePath(path);
+
+        // GetRelativePath does the walking; ".." in the result means we climbed out of the repo.
+        var relative = Path.GetRelativePath(root, full);
+
+        if (relative == ".")
+        {
+            // Phase 4's recursive add makes this a legal argument; until then it has no
+            // single index path to become.
+            throw new MyGitException($"'{path}' is the repository root (not supported yet)");
+        }
+
+        if (relative == ".." || Path.IsPathRooted(relative) ||
+            relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+        {
+            throw new MyGitException($"'{path}' is outside repository");
+        }
+
+        // The index format is defined as '/'-separated, not "whatever this platform uses".
+        return relative.Replace(Path.DirectorySeparatorChar, '/');
+    }
+
+    /// <summary>
+    /// Reads the staging area, sorted by path. A missing index is an empty one, not an error.
+    /// </summary>
+    /// <exception cref="MyGitException">No repository, or the index is malformed.</exception>
+    public static IReadOnlyList<IndexEntry> ReadIndex()
+    {
+        var root = Find();
+        var path = IndexPath(root);
+
+        if (!File.Exists(path))
+        {
+            return [];
+        }
+
+        string text;
+        try
+        {
+            text = File.ReadAllText(path, Utf8NoBom);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot read index: {ex.Message}");
+        }
+
+        if (text.Length == 0)
+        {
+            return [];
+        }
+
+        if (!text.EndsWith('\n'))
+        {
+            throw new MyGitException("corrupt index: no trailing newline");
+        }
+
+        // Split on '\n' alone: a stray '\r' must survive into the field and fail validation
+        // rather than being quietly absorbed as a line break.
+        var lines = text[..^1].Split('\n');
+        var entries = new List<IndexEntry>(lines.Length);
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var number = (i + 1).ToString(CultureInfo.InvariantCulture);
+            var line = lines[i];
+
+            // Last comma, not first: a path may contain commas, a hash may not.
+            var separator = line.LastIndexOf(',');
+            if (separator < 0)
+            {
+                throw new MyGitException($"corrupt index: missing separator on line {number}");
+            }
+
+            var entryPath = line[..separator];
+            var hash = line[(separator + 1)..];
+
+            if (!GitObject.IsValidHash(hash))
+            {
+                throw new MyGitException($"corrupt index: invalid hash on line {number}");
+            }
+
+            if (!IsValidIndexPath(entryPath))
+            {
+                throw new MyGitException($"corrupt index: invalid path on line {number}");
+            }
+
+            entries.Add(new IndexEntry(entryPath, hash));
+        }
+
+        entries.Sort(ByPath);
+
+        return entries;
+    }
+
+    /// <summary>
+    /// Replaces the staging area. Entries are sorted before writing, and the file is swapped
+    /// into place atomically: a half-written index would lose staged work.
+    /// </summary>
+    /// <exception cref="MyGitException">No repository, or the index could not be written.</exception>
+    public static void WriteIndex(IEnumerable<IndexEntry> entries)
+    {
+        var root = Find();
+        var path = IndexPath(root);
+
+        var sorted = entries.ToList();
+        sorted.Sort(ByPath);
+
+        var builder = new StringBuilder();
+        foreach (var entry in sorted)
+        {
+            builder.Append(entry.Path).Append(',').Append(entry.Hash).Append('\n');
+        }
+
+        var temporary = Path.Combine(GitDir(root), $"tmp_index_{Guid.NewGuid():N}");
+
+        try
+        {
+            File.WriteAllText(temporary, builder.ToString(), Utf8NoBom);
+
+            // Unlike an object, the index is mutable: this move replaces the old one.
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot write index: {ex.Message}");
+        }
+        finally
+        {
+            TryDelete(temporary);
+        }
+    }
+
+    /// <summary>
+    /// Whether a path is acceptable in the index: relative, <c>/</c>-separated, no <c>..</c>.
+    /// </summary>
+    private static bool IsValidIndexPath(string path)
+    {
+        if (path.Length == 0 || path.Contains('\\') || path.StartsWith('/') || Path.IsPathRooted(path))
+        {
+            return false;
+        }
+
+        foreach (var segment in path.Split('/'))
+        {
+            if (segment.Length == 0 || segment == "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     // ---- path helpers: no other type builds a path ----
 
     internal static string GitDir(string root) => Path.Combine(root, GitDirName);
@@ -261,6 +449,11 @@ public static class Repository
         }
     }
 }
+
+/// <summary>
+/// One staged file: a repo-root-relative, <c>/</c>-separated path and the blob it hashes to.
+/// </summary>
+public sealed record IndexEntry(string Path, string Hash);
 
 /// <summary>
 /// A failure caused by the user or their working tree: reported as one line, never a stack trace.

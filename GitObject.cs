@@ -146,3 +146,26 @@ public static class GitObject
         return output.ToArray();
     }
 }
+
+/// <summary>
+/// Orders names bytewise over their UTF-8 encoding, the way Git does.
+/// </summary>
+/// <remarks>
+/// This is not <see cref="string.CompareOrdinal"/>, which compares UTF-16 code units: a non-BMP
+/// character is stored as a surrogate pair (0xD800-0xDFFF) and so sorts *before* U+E000-U+FFFF,
+/// while its UTF-8 bytes sort *after*. Tree entry order is hashed, so the difference is not
+/// cosmetic - it changes object ids. Phase 4 layers the trailing-slash rule for directories on
+/// top of this ordering.
+/// </remarks>
+public sealed class Utf8NameComparer : IComparer<string>
+{
+    public static readonly Utf8NameComparer Instance = new();
+
+    private Utf8NameComparer() { }
+
+    public int Compare(string? left, string? right) => CompareNames(left ?? "", right ?? "");
+
+    /// <summary>Compares two names by their UTF-8 bytes.</summary>
+    public static int CompareNames(string left, string right) =>
+        Encoding.UTF8.GetBytes(left).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(right));
+}

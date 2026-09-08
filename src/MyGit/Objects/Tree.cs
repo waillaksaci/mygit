@@ -18,6 +18,9 @@ public static class Tree
     /// <summary>Directory mode, with no leading zero: Git writes <c>40000</c>, not <c>040000</c>.</summary>
     public const string DirectoryMode = "40000";
 
+    /// <summary>A tree entry stores its hash as raw bytes, not hex text.</summary>
+    private const int HashByteLength = 20;
+
     /// <summary>
     /// A directory sorts as though its name ended in '/'. Given a file <c>sub.txt</c> and a
     /// directory <c>sub</c>, the comparison is <c>sub.txt</c> against <c>sub/</c>: '.' is 0x2E
@@ -53,6 +56,54 @@ public static class Tree
         }
 
         return body.ToArray();
+    }
+
+    /// <summary>
+    /// Parses a tree object's body back into entries, in stored order.
+    /// </summary>
+    /// <remarks>
+    /// The inverse of <see cref="Serialize"/>. Names are decoded strictly: a name that is not
+    /// valid UTF-8 is refused rather than mangled into U+FFFD, which would make the tree
+    /// impossible to write back unchanged.
+    /// </remarks>
+    /// <exception cref="InvalidDataException">The body is not a well-formed tree.</exception>
+    public static IReadOnlyList<TreeEntry> Deserialize(ReadOnlySpan<byte> body)
+    {
+        var entries = new List<TreeEntry>();
+
+        for (var position = 0; position < body.Length;)
+        {
+            var remaining = body[position..];
+
+            var space = remaining.IndexOf((byte)' ');
+            if (space < 0)
+            {
+                throw new InvalidDataException("tree entry has no mode separator");
+            }
+
+            var terminator = remaining.IndexOf((byte)0);
+            if (terminator < space)
+            {
+                throw new InvalidDataException("tree entry has no name terminator");
+            }
+
+            // Exactly 20 raw bytes follow the name's terminator, never 40 hex characters.
+            var hashStart = terminator + 1;
+            if (hashStart + HashByteLength > remaining.Length)
+            {
+                throw new InvalidDataException("tree entry is truncated before its hash");
+            }
+
+            var mode = GitObject.DecodeUtf8(remaining[..space], "tree entry mode");
+            var name = GitObject.DecodeUtf8(remaining[(space + 1)..terminator], "tree entry name");
+            var hash = Convert.ToHexStringLower(remaining.Slice(hashStart, HashByteLength));
+
+            entries.Add(new TreeEntry(mode, name, hash));
+
+            position += hashStart + HashByteLength;
+        }
+
+        return entries;
     }
 
     private static string SortName(TreeEntry entry) =>

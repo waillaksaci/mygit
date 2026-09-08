@@ -103,6 +103,28 @@ public static class GitObject
         return true;
     }
 
+    /// <summary>
+    /// Rejects invalid UTF-8 rather than substituting U+FFFD: a silent substitution would make
+    /// an object un-round-trippable, and a corrupt-object error is the honest outcome.
+    /// </summary>
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>
+    /// Decodes text from inside an object, failing loudly on invalid UTF-8.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The bytes are not valid UTF-8.</exception>
+    internal static string DecodeUtf8(ReadOnlySpan<byte> bytes, string what)
+    {
+        try
+        {
+            return StrictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidDataException($"{what} is not valid UTF-8");
+        }
+    }
+
     /// <summary>zlib's encoding of an empty payload: header, one empty block, Adler-32 of nothing.</summary>
     private static ReadOnlySpan<byte> EmptyZLibStream => [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
 

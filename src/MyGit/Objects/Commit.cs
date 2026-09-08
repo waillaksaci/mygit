@@ -164,12 +164,6 @@ public sealed record Commit(
     string Message)
 {
     /// <summary>
-    /// Rejects invalid UTF-8 rather than substituting U+FFFD: a silent substitution would make
-    /// the object un-round-trippable, and a corrupt-commit error is the honest outcome.
-    /// </summary>
-    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
-    /// <summary>
     /// Packs the commit body. The <c>commit &lt;length&gt;\0</c> wrapper is
     /// <see cref="GitObject.Serialize"/>'s job.
     /// </summary>
@@ -264,11 +258,11 @@ public sealed record Commit(
             var separator = line.IndexOf((byte)' ');
             if (separator < 0)
             {
-                throw new InvalidDataException($"header line has no value: '{Decode(line, "header line")}'");
+                throw new InvalidDataException($"header line has no value: '{GitObject.DecodeUtf8(line, "header line")}'");
             }
 
-            var key = Decode(line[..separator], "header key");
-            var value = Decode(line[(separator + 1)..], "header value");
+            var key = GitObject.DecodeUtf8(line[..separator], "header key");
+            var value = GitObject.DecodeUtf8(line[(separator + 1)..], "header value");
 
             // A multi-line value (gpgsig, mergetag) continues on lines starting with a space.
             while (position < content.Length && content[position] == (byte)' ')
@@ -280,7 +274,7 @@ public sealed record Commit(
                     throw new InvalidDataException("unterminated continuation line");
                 }
 
-                value += '\n' + Decode(continuation, "header continuation");
+                value += '\n' + GitObject.DecodeUtf8(continuation, "header continuation");
             }
 
             switch (key)
@@ -324,19 +318,7 @@ public sealed record Commit(
         }
 
         // Everything after the blank line is the message, verbatim.
-        return new Commit(tree, parents, author, committer, extras, Decode(content[position..], "message"));
-    }
-
-    private static string Decode(ReadOnlySpan<byte> bytes, string what)
-    {
-        try
-        {
-            return StrictUtf8.GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            throw new InvalidDataException($"{what} is not valid UTF-8");
-        }
+        return new Commit(tree, parents, author, committer, extras, GitObject.DecodeUtf8(content[position..], "message"));
     }
 
     private static string RequireHash(string value, string key) =>

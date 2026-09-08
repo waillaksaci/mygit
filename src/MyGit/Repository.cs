@@ -13,6 +13,9 @@ public static class Repository
 {
     public const string GitDirName = ".mygit";
 
+    /// <summary>Real Git's metadata directory, skipped by the working-tree scan alongside our own.</summary>
+    private const string RealGitDirName = ".git";
+
     /// <summary>UTF-8 with no byte order mark: the encoding for every file mygit writes.</summary>
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -488,6 +491,177 @@ public static class Repository
         public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
 
         public Dictionary<string, DirectoryNode> Directories { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Reads a working-tree file named the way the index names it: repo-root-relative and
+    /// <c>/</c>-separated, rather than relative to the caller's current directory.
+    /// </summary>
+    /// <returns>
+    /// False when the file is no longer there - it may have been removed between a scan and
+    /// this read, which is not an error worth failing a query over.
+    /// </returns>
+    /// <exception cref="MyGitException">No repository, or the file could not be read.</exception>
+    public static bool TryReadWorkingFileFromRoot(string relativePath, [NotNullWhen(true)] out byte[]? contents)
+    {
+        var root = Find();
+        var full = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+
+        if (!File.Exists(full))
+        {
+            contents = null;
+            return false;
+        }
+
+        try
+        {
+            contents = File.ReadAllBytes(full);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"could not open '{relativePath}' for reading: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Every file in the working tree, as repo-root-relative <c>/</c>-separated paths in UTF-8
+    /// byte order.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Symlinks are skipped entirely - neither followed nor reported - for two reasons.
+    /// Following a directory link duplicates content under two paths and turns a link cycle
+    /// into an unbounded walk; .NET's own <c>Directory.EnumerateFiles(..., AllDirectories)</c>
+    /// does follow them, which is why this walks explicitly rather than using it. Reporting a
+    /// file link as a file would be worse: reading it follows the link, so mygit would store the
+    /// target's content under mode 100644, while Git stores a symlink as mode 120000 whose
+    /// content is the link path. That would silently produce a tree Git disagrees with, and
+    /// mygit has no 120000 support to do it properly.
+    /// </para>
+    /// <para>
+    /// There is no .gitignore support; nothing else is filtered. Empty directories are not
+    /// reported, because Git does not track them either.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="MyGitException">No repository, or the tree could not be read.</exception>
+    public static IReadOnlyList<string> ScanWorkingDirectory()
+    {
+        var root = Find();
+        var files = new List<string>();
+
+        try
+        {
+            ScanDirectory(root, root, files);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot scan working directory: {ex.Message}");
+        }
+
+        files.Sort(static (left, right) => Utf8NameComparer.CompareNames(left, right));
+
+        return files;
+    }
+
+    private static void ScanDirectory(string root, string directory, List<string> files)
+    {
+        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+        {
+            var name = Path.GetFileName(entry);
+
+            // Repository metadata - ours and real Git's - is never part of the working tree.
+            if (name == GitDirName || name == RealGitDirName)
+            {
+                continue;
+            }
+
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(entry);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Vanished between listing and inspection: nothing to report.
+                continue;
+            }
+
+            // Reported without following the link, which is what makes this check usable.
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                continue;
+            }
+
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                ScanDirectory(root, entry, files);
+            }
+            else
+            {
+                files.Add(Path.GetRelativePath(root, entry).Replace(Path.DirectorySeparatorChar, '/'));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Loads one tree object and parses its entries, in stored order.
+    /// </summary>
+    /// <exception cref="MyGitException">
+    /// The object is missing, is not a tree, or does not parse.
+    /// </exception>
+    public static IReadOnlyList<TreeEntry> ReadTree(string hash)
+    {
+        var (type, content) = ReadObject(hash);
+
+        if (type != GitObject.Tree)
+        {
+            throw new MyGitException($"object {hash} is a {type}, not a tree");
+        }
+
+        try
+        {
+            return Tree.Deserialize(content);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new MyGitException($"corrupt tree {hash}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Walks a tree and its subtrees, returning every file as a repo-root-relative,
+    /// <c>/</c>-separated path mapped to its blob hash.
+    /// </summary>
+    /// <remarks>
+    /// The result has the same shape as the index, which is what makes the two directly
+    /// comparable.
+    /// </remarks>
+    /// <exception cref="MyGitException">Any object in the tree is missing or malformed.</exception>
+    public static IReadOnlyDictionary<string, string> ReadTreeRecursive(string hash)
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        CollectTree(hash, prefix: string.Empty, files);
+
+        return files;
+    }
+
+    private static void CollectTree(string hash, string prefix, Dictionary<string, string> files)
+    {
+        foreach (var entry in ReadTree(hash))
+        {
+            var path = prefix.Length == 0 ? entry.Name : $"{prefix}/{entry.Name}";
+
+            if (entry.Mode == Tree.DirectoryMode)
+            {
+                CollectTree(entry.Hash, path, files);
+            }
+            else
+            {
+                files[path] = entry.Hash;
+            }
+        }
     }
 
     /// <summary>

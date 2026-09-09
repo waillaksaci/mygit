@@ -35,6 +35,8 @@ internal static class Program
             "commit" => CommitCommand.Execute(args[1..]),
             "log" => LogCommand.Execute(args[1..]),
             "status" => StatusCommand.Execute(args[1..]),
+            "branch" => BranchCommand.Execute(args[1..]),
+            "checkout" => CheckoutCommand.Execute(args[1..]),
             _ => UnknownCommand(args[0]),
         };
     }
@@ -59,5 +61,7 @@ internal static class Program
               commit -m <message>        Record the index as a new commit
               log                        Show commit history from HEAD
               status                     Show staged, unstaged and untracked changes
+              branch [-d] [<name>]       List, create, or delete branches
+              checkout <branch>          Switch to a branch
             """);
 }

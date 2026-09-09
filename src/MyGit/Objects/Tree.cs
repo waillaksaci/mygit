@@ -98,7 +98,12 @@ public static class Tree
             var name = GitObject.DecodeUtf8(remaining[(space + 1)..terminator], "tree entry name");
             var hash = Convert.ToHexStringLower(remaining.Slice(hashStart, HashByteLength));
 
-            entries.Add(new TreeEntry(mode, name, hash));
+            var entry = new TreeEntry(mode, name, hash);
+
+            // Read and written entries are held to the same rule.
+            Validate(entry);
+
+            entries.Add(entry);
 
             position += hashStart + HashByteLength;
         }
@@ -111,7 +116,11 @@ public static class Tree
 
     private static void Validate(TreeEntry entry)
     {
-        if (entry.Name.Length == 0 || entry.Name.Contains('/') || entry.Name.Contains('\0'))
+        // '.' and '..' matter as much as '/': a tree is untrusted input, and checkout
+        // materialises entry names as paths. An entry named '..' would write outside the
+        // repository, so it is refused here, at parse time, rather than at write time.
+        if (entry.Name.Length == 0 || entry.Name is "." or ".." ||
+            entry.Name.Contains('/') || entry.Name.Contains('\0'))
         {
             throw new InvalidDataException($"tree entry has an unusable name '{entry.Name}'");
         }

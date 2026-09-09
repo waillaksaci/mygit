@@ -525,6 +525,104 @@ public static class Repository
     }
 
     /// <summary>
+    /// Writes a file into the working tree, creating parent directories as needed.
+    /// </summary>
+    /// <remarks>
+    /// The path comes from a tree object, which is untrusted input: a corrupt or hostile tree
+    /// could name an entry that resolves outside the repository. The name is checked, and then
+    /// the resolved path is checked again against the root - the second test costs nothing and
+    /// does not depend on the first being complete. Mode is always 100644; the executable bit
+    /// is not recorded.
+    /// </remarks>
+    /// <exception cref="MyGitException">The path is unsafe, or the file could not be written.</exception>
+    public static void WriteWorkingFile(string relativePath, ReadOnlySpan<byte> contents)
+    {
+        if (!IsSafeRelativePath(relativePath))
+        {
+            throw new MyGitException($"refusing to write '{relativePath}': unsafe path");
+        }
+
+        var root = Find();
+        var full = Path.GetFullPath(Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+
+        if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            throw new MyGitException($"refusing to write '{relativePath}': resolves outside the repository");
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+            File.WriteAllBytes(full, contents);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot write '{relativePath}': {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Removes a file from the working tree, pruning directories the removal leaves empty.
+    /// </summary>
+    /// <remarks>Deleting a file that is already gone is not an error.</remarks>
+    /// <exception cref="MyGitException">The path is unsafe, or the file could not be removed.</exception>
+    public static void DeleteWorkingFile(string relativePath)
+    {
+        if (!IsSafeRelativePath(relativePath))
+        {
+            throw new MyGitException($"refusing to delete '{relativePath}': unsafe path");
+        }
+
+        var root = Find();
+        var full = Path.GetFullPath(Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+
+        if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            throw new MyGitException($"refusing to delete '{relativePath}': resolves outside the repository");
+        }
+
+        try
+        {
+            File.Delete(full);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot delete '{relativePath}': {ex.Message}");
+        }
+
+        PruneEmptyDirectories(Path.GetDirectoryName(full)!, root);
+    }
+
+    /// <summary>
+    /// Points <c>HEAD</c> at a different ref, atomically.
+    /// </summary>
+    /// <exception cref="MyGitException">The ref path is unsafe, or HEAD could not be written.</exception>
+    public static void SetHead(string refPath)
+    {
+        if (!IsSafeRelativePath(refPath))
+        {
+            throw new MyGitException($"refusing to point HEAD at '{refPath}': unsafe path");
+        }
+
+        var root = Find();
+        var temporary = Path.Combine(GitDir(root), $"tmp_head_{Guid.NewGuid():N}");
+
+        try
+        {
+            File.WriteAllText(temporary, $"{SymbolicRefPrefix}{refPath}\n", Utf8NoBom);
+            File.Move(temporary, HeadPath(root), overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot write HEAD: {ex.Message}");
+        }
+        finally
+        {
+            TryDelete(temporary);
+        }
+    }
+
+    /// <summary>
     /// Every file in the working tree, as repo-root-relative <c>/</c>-separated paths in UTF-8
     /// byte order.
     /// </summary>
@@ -773,6 +871,192 @@ public static class Repository
         finally
         {
             TryDelete(temporary);
+        }
+    }
+
+    /// <summary>The ref path for a branch name.</summary>
+    internal static string BranchRef(string name) => $"refs/heads/{name}";
+
+    /// <summary>
+    /// Every branch in the repository, sorted in UTF-8 byte order.
+    /// </summary>
+    /// <remarks>
+    /// Each ref is read rather than merely listed, so a corrupt one is reported by name instead
+    /// of quietly disappearing from the listing.
+    /// </remarks>
+    /// <exception cref="MyGitException">No repository, or a ref does not hold a hash.</exception>
+    public static IReadOnlyList<string> ListBranches()
+    {
+        var root = Find();
+        var heads = HeadsDir(root);
+
+        if (!Directory.Exists(heads))
+        {
+            return [];
+        }
+
+        var names = new List<string>();
+
+        // AllDirectories because a branch name may contain '/', which is a directory on disk.
+        foreach (var file in Directory.EnumerateFiles(heads, "*", SearchOption.AllDirectories))
+        {
+            var name = Path.GetRelativePath(heads, file).Replace(Path.DirectorySeparatorChar, '/');
+
+            // Throws if the file does not hold a valid hash, naming the offending ref.
+            ReadRef(BranchRef(name));
+
+            names.Add(name);
+        }
+
+        names.Sort(static (left, right) => Utf8NameComparer.CompareNames(left, right));
+
+        return names;
+    }
+
+    /// <summary>Whether a branch of this name exists.</summary>
+    /// <exception cref="MyGitException">No repository, or the name is not usable.</exception>
+    public static bool BranchExists(string name)
+    {
+        RequireValidBranchName(name);
+
+        return File.Exists(RefPath(Find(), BranchRef(name)));
+    }
+
+    /// <summary>
+    /// Whether a branch name is usable. A deliberate subset of <c>git check-ref-format</c>:
+    /// enough to keep a name from escaping <c>refs/heads/</c> or confusing a shell, without
+    /// reimplementing every rule Git has.
+    /// </summary>
+    public static bool IsValidBranchName(string name)
+    {
+        if (name.Length == 0 || name.StartsWith('/') || name.EndsWith('/') || name.Contains("//", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // Git rejects ".." anywhere, not only as a whole component. Accepting a name Git
+        // refuses would be the one place mygit produces something Git cannot read.
+        if (name.Contains("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        foreach (var character in name)
+        {
+            if (char.IsControl(character) || char.IsWhiteSpace(character))
+            {
+                return false;
+            }
+
+            // Characters Git reserves for revision syntax, plus the Windows separator.
+            if (character is '\\' or '~' or '^' or ':' or '?' or '*' or '[')
+            {
+                return false;
+            }
+        }
+
+        foreach (var component in name.Split('/'))
+        {
+            // '.' and '..' would resolve outside refs/heads once joined onto a path.
+            if (component is "." or ".." || component.EndsWith(".lock", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <exception cref="MyGitException">The name is not usable as a branch name.</exception>
+    public static void RequireValidBranchName(string name)
+    {
+        if (!IsValidBranchName(name))
+        {
+            throw new MyGitException($"'{name}' is not a valid branch name");
+        }
+    }
+
+    /// <summary>
+    /// Rejects a branch name that cannot coexist with an existing one because a ref is a file
+    /// and a file cannot also be a directory.
+    /// </summary>
+    /// <remarks>
+    /// Both directions collide: creating <c>feature/deep</c> when <c>feature</c> is a ref file,
+    /// and creating <c>topic</c> when <c>topic/deep</c> already made <c>topic</c> a directory.
+    /// Without this the failure surfaces as an I/O error about a path the user never typed.
+    /// </remarks>
+    /// <exception cref="MyGitException">An existing branch is a path prefix of this name, or vice versa.</exception>
+    public static void RequireNoBranchPathCollision(string name)
+    {
+        foreach (var existing in ListBranches())
+        {
+            if (name.StartsWith($"{existing}/", StringComparison.Ordinal))
+            {
+                throw new MyGitException($"cannot create branch '{name}': branch '{existing}' already exists");
+            }
+
+            if (existing.StartsWith($"{name}/", StringComparison.Ordinal))
+            {
+                throw new MyGitException($"cannot create branch '{name}': branch '{existing}' already exists beneath it");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes a branch, pruning any directories its name left empty.
+    /// </summary>
+    /// <returns>The commit the branch pointed at.</returns>
+    /// <exception cref="MyGitException">The branch does not exist, or could not be removed.</exception>
+    public static string DeleteBranch(string name)
+    {
+        RequireValidBranchName(name);
+
+        var root = Find();
+        var refPath = BranchRef(name);
+        var path = RefPath(root, refPath);
+
+        var target = ReadRef(refPath) ?? throw new MyGitException($"branch '{name}' not found");
+
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot delete branch '{name}': {ex.Message}");
+        }
+
+        PruneEmptyDirectories(Path.GetDirectoryName(path)!, HeadsDir(root));
+
+        return target;
+    }
+
+    /// <summary>
+    /// Removes directories left empty by a deletion, stopping at <paramref name="stopAt"/>,
+    /// which is never itself removed.
+    /// </summary>
+    private static void PruneEmptyDirectories(string directory, string stopAt)
+    {
+        var boundary = Path.TrimEndingDirectorySeparator(stopAt);
+
+        for (var current = Path.TrimEndingDirectorySeparator(directory);
+             current.Length > boundary.Length && current.StartsWith(boundary, StringComparison.Ordinal);
+             current = Path.GetDirectoryName(current) ?? boundary)
+        {
+            try
+            {
+                if (Directory.EnumerateFileSystemEntries(current).Any())
+                {
+                    return;
+                }
+
+                Directory.Delete(current);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // An empty directory left behind is litter, not corruption.
+                return;
+            }
         }
     }
 

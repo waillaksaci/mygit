@@ -23,22 +23,7 @@ public static class StatusCommand
         var branch = Repository.ReadHeadRef();
         var head = Repository.ResolveHead();
 
-        var committed = head is null
-            ? new Dictionary<string, string>(StringComparer.Ordinal)
-            : (IReadOnlyDictionary<string, string>)Repository.ReadTreeRecursive(Repository.ReadCommit(head).Tree);
-
-        var index = Repository.ReadIndex().ToDictionary(entry => entry.Path, entry => entry.Hash, StringComparer.Ordinal);
-
-        var workingDirectory = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var path in Repository.ScanWorkingDirectory())
-        {
-            if (Repository.TryReadWorkingFileFromRoot(path, out var contents))
-            {
-                workingDirectory[path] = GitObject.ComputeHash(GitObject.Blob, contents);
-            }
-        }
-
-        Report(branch.Split('/')[^1], head is null, Status.Compare(committed, index, workingDirectory));
+        Report(branch.Split('/')[^1], head is null, Snapshot.Current());
 
         // status answers a question; it does not pass or fail.
         return 0;

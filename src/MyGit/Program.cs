@@ -37,6 +37,7 @@ internal static class Program
             "status" => StatusCommand.Execute(args[1..]),
             "branch" => BranchCommand.Execute(args[1..]),
             "checkout" => CheckoutCommand.Execute(args[1..]),
+            "diff" => DiffCommand.Execute(args[1..]),
             _ => UnknownCommand(args[0]),
         };
     }
@@ -63,5 +64,6 @@ internal static class Program
               status                     Show staged, unstaged and untracked changes
               branch [-d] [<name>]       List, create, or delete branches
               checkout <branch>          Switch to a branch
+              diff [--staged|<a> <b>]    Show changes as a unified diff
             """);
 }

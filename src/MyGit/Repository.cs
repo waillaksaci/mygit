@@ -253,7 +253,9 @@ public static class Repository
     /// subdirectory of the repository - into the repo-root-relative, <c>/</c>-separated form
     /// the index stores.
     /// </summary>
-    /// <exception cref="MyGitException">No repository, or the path lies outside it.</exception>
+    /// <exception cref="MyGitException">
+    /// No repository, or the path lies outside it or inside its metadata.
+    /// </exception>
     public static string NormalizePath(string path)
     {
         var root = Find();
@@ -276,7 +278,16 @@ public static class Repository
         }
 
         // The index format is defined as '/'-separated, not "whatever this platform uses".
-        return relative.Replace(Path.DirectorySeparatorChar, '/');
+        var normalized = relative.Replace(Path.DirectorySeparatorChar, '/');
+
+        // Staging '.mygit/HEAD' would put a line in the index that every later read rejects,
+        // and a tree that Tree.Validate refuses to write.
+        if (!IsWorkingTreePath(normalized))
+        {
+            throw new MyGitException($"'{path}' is inside repository metadata");
+        }
+
+        return normalized;
     }
 
     /// <summary>
@@ -317,6 +328,7 @@ public static class Repository
         // rather than being quietly absorbed as a line break.
         var lines = text[..^1].Split('\n');
         var entries = new List<IndexEntry>(lines.Length);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < lines.Length; i++)
         {
@@ -338,9 +350,17 @@ public static class Repository
                 throw new MyGitException($"corrupt index: invalid hash on line {number}");
             }
 
-            if (!IsSafeRelativePath(entryPath))
+            if (!IsWorkingTreePath(entryPath))
             {
                 throw new MyGitException($"corrupt index: invalid path on line {number}");
+            }
+
+            // add upserts by path, so two lines for one path never come from mygit. Accepting
+            // them would let one silently win in write-tree - and List.Sort is not stable, so
+            // not even a predictable one.
+            if (!seen.Add(entryPath))
+            {
+                throw new MyGitException($"corrupt index: duplicate path on line {number}");
             }
 
             entries.Add(new IndexEntry(entryPath, hash));
@@ -391,9 +411,13 @@ public static class Repository
 
     /// <summary>
     /// Whether a <c>/</c>-separated path is safe to resolve inside the repository: relative,
-    /// no <c>..</c> segment, no empty segment. Used for index paths and for ref names, which
-    /// both come from files on disk and both end up joined onto the repository root.
+    /// no <c>.</c> or <c>..</c> segment, no empty segment. Used for index paths and for ref
+    /// names, which both come from files on disk and both end up joined onto the repository root.
     /// </summary>
+    /// <remarks>
+    /// <c>.</c> cannot escape, but it cannot become a tree entry either: <c>a/./b.txt</c> in the
+    /// index would reach write-tree as a directory named <c>.</c>, which the tree writer refuses.
+    /// </remarks>
     private static bool IsSafeRelativePath(string path)
     {
         if (path.Length == 0 || path.Contains('\\') || path.StartsWith('/') || Path.IsPathRooted(path))
@@ -403,7 +427,7 @@ public static class Repository
 
         foreach (var segment in path.Split('/'))
         {
-            if (segment.Length == 0 || segment == "..")
+            if (segment.Length == 0 || segment is "." or "..")
             {
                 return false;
             }
@@ -411,6 +435,29 @@ public static class Repository
 
         return true;
     }
+
+    /// <summary>
+    /// Whether a name is a repository metadata directory - ours or real Git's - and so can never
+    /// name something in the working tree.
+    /// </summary>
+    /// <remarks>
+    /// Case is ignored because the default filesystems on macOS and Windows ignore it: there a
+    /// tree entry named <c>.MYGIT</c> is written straight into <c>.mygit</c>. Git refuses
+    /// <c>.git</c> in any case on every platform for the same reason. What this does not cover
+    /// is the rest of Git's core.protectHFS / core.protectNTFS list - ignorable Unicode code
+    /// points, NTFS short names such as <c>GIT~1</c>, trailing dots and spaces.
+    /// </remarks>
+    internal static bool IsMetadataName(string name) =>
+        name.Equals(GitDirName, StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(RealGitDirName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a <c>/</c>-separated path can name a file in the working tree: safe to resolve,
+    /// and not inside repository metadata. Ref names are not held to this - a ref lives inside
+    /// <c>.mygit</c> by definition.
+    /// </summary>
+    private static bool IsWorkingTreePath(string path) =>
+        IsSafeRelativePath(path) && !path.Split('/').Any(IsMetadataName);
 
     /// <summary>
     /// Writes the tree objects described by the index and returns the root tree's hash.
@@ -482,7 +529,20 @@ public static class Repository
             entries.Add(new TreeEntry(Tree.DirectoryMode, name, WriteTree(child)));
         }
 
-        return WriteObject(GitObject.Tree, Tree.Serialize(entries));
+        byte[] body;
+        try
+        {
+            body = Tree.Serialize(entries);
+        }
+        catch (InvalidDataException ex)
+        {
+            // The names come from the index, which a user can edit by hand. The index reader
+            // refuses most bad paths itself, but not every name the tree writer does - a NUL
+            // byte, for one - and whatever gets through must still be one line, not a trace.
+            throw new MyGitException($"cannot build tree: {ex.Message}");
+        }
+
+        return WriteObject(GitObject.Tree, body);
     }
 
     /// <summary>One directory while a tree is being assembled. Order is Tree.Serialize's job.</summary>
@@ -501,6 +561,12 @@ public static class Repository
     /// False when the file is no longer there - it may have been removed between a scan and
     /// this read, which is not an error worth failing a query over.
     /// </returns>
+    /// <remarks>
+    /// Not fixed here: unlike <see cref="WriteWorkingFile"/> and <see cref="DeleteWorkingFile"/>,
+    /// this read still follows links. An index path such as <c>sub/a.txt</c> whose <c>sub</c> has
+    /// been replaced by a link to a directory outside the repository reads the outside file, so
+    /// status and diff can report on - and print - content that is not in the repository.
+    /// </remarks>
     /// <exception cref="MyGitException">No repository, or the file could not be read.</exception>
     public static bool TryReadWorkingFileFromRoot(string relativePath, [NotNullWhen(true)] out byte[]? contents)
     {
@@ -531,13 +597,14 @@ public static class Repository
     /// The path comes from a tree object, which is untrusted input: a corrupt or hostile tree
     /// could name an entry that resolves outside the repository. The name is checked, and then
     /// the resolved path is checked again against the root - the second test costs nothing and
-    /// does not depend on the first being complete. Mode is always 100644; the executable bit
-    /// is not recorded.
+    /// does not depend on the first being complete. Both of those are checks on the string;
+    /// the third, for links, is the one on the filesystem. Mode is always 100644; the
+    /// executable bit is not recorded.
     /// </remarks>
     /// <exception cref="MyGitException">The path is unsafe, or the file could not be written.</exception>
     public static void WriteWorkingFile(string relativePath, ReadOnlySpan<byte> contents)
     {
-        if (!IsSafeRelativePath(relativePath))
+        if (!IsWorkingTreePath(relativePath))
         {
             throw new MyGitException($"refusing to write '{relativePath}': unsafe path");
         }
@@ -548,6 +615,11 @@ public static class Repository
         if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
         {
             throw new MyGitException($"refusing to write '{relativePath}': resolves outside the repository");
+        }
+
+        if (FindLinkedComponent(root, relativePath) is { } link)
+        {
+            throw new MyGitException($"refusing to write '{relativePath}': '{link}' is a symbolic link");
         }
 
         try
@@ -568,7 +640,7 @@ public static class Repository
     /// <exception cref="MyGitException">The path is unsafe, or the file could not be removed.</exception>
     public static void DeleteWorkingFile(string relativePath)
     {
-        if (!IsSafeRelativePath(relativePath))
+        if (!IsWorkingTreePath(relativePath))
         {
             throw new MyGitException($"refusing to delete '{relativePath}': unsafe path");
         }
@@ -581,6 +653,11 @@ public static class Repository
             throw new MyGitException($"refusing to delete '{relativePath}': resolves outside the repository");
         }
 
+        if (FindLinkedComponent(root, relativePath) is { } link)
+        {
+            throw new MyGitException($"refusing to delete '{relativePath}': '{link}' is a symbolic link");
+        }
+
         try
         {
             File.Delete(full);
@@ -591,6 +668,63 @@ public static class Repository
         }
 
         PruneEmptyDirectories(Path.GetDirectoryName(full)!, root);
+    }
+
+    /// <summary>
+    /// The first component of a repo-root-relative path that exists in the working tree as a
+    /// symbolic link (or other reparse point), or null when there is none.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>Path.GetFullPath</c> resolves <c>..</c> on the string and never consults the disk, so
+    /// a containment check built on it passes <c>sub/file.txt</c> even when <c>sub</c> is a
+    /// link to a directory outside the repository - and the write then follows the link. This
+    /// walks the path one component at a time from the root and inspects each with
+    /// <c>File.GetAttributes</c>, which reports a link without following it (a dangling one
+    /// included). The final component is inspected too: writing to a file that is a link
+    /// writes to its target.
+    /// </para>
+    /// <para>
+    /// Any link is refused, including one that points back inside the repository: writing
+    /// through it would put a tracked file's content under some other path. That is the same
+    /// rule the working-tree scan applies. The check cannot close the window between itself
+    /// and the write; it defends against links that are already there, not ones created
+    /// concurrently.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="MyGitException">A component exists but could not be inspected.</exception>
+    public static string? FindLinkedComponent(string relativePath) => FindLinkedComponent(Find(), relativePath);
+
+    private static string? FindLinkedComponent(string root, string relativePath)
+    {
+        var current = root;
+
+        foreach (var segment in relativePath.Split('/'))
+        {
+            current = Path.Combine(current, segment);
+
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(current);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Nothing exists from here down, so everything below will be created fresh.
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new MyGitException($"cannot inspect '{relativePath}': {ex.Message}");
+            }
+
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return Path.GetRelativePath(root, current).Replace(Path.DirectorySeparatorChar, '/');
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -669,7 +803,7 @@ public static class Repository
             var name = Path.GetFileName(entry);
 
             // Repository metadata - ours and real Git's - is never part of the working tree.
-            if (name == GitDirName || name == RealGitDirName)
+            if (IsMetadataName(name))
             {
                 continue;
             }

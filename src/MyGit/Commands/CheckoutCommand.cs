@@ -31,16 +31,27 @@ public static class CheckoutCommand
         // Decide first: nothing below this point may run if the working tree is not safe.
         RequireSafe(targetFiles);
 
-        var index = Repository.ReadIndex();
-
         // Tracked files the target does not have. Untracked files are left alone entirely -
         // they are not in the index, so they never appear here.
-        foreach (var entry in index)
+        var removals = Repository.ReadIndex()
+            .Select(entry => entry.Path)
+            .Where(path => !targetFiles.ContainsKey(path))
+            .ToList();
+
+        // WriteWorkingFile and DeleteWorkingFile refuse links themselves, but finding one there
+        // would stop the checkout halfway: some files switched, the index and HEAD not. Every
+        // path is checked here first so a link refuses the checkout before anything changes.
+        foreach (var path in removals.Concat(targetFiles.Keys))
         {
-            if (!targetFiles.ContainsKey(entry.Path))
+            if (Repository.FindLinkedComponent(path) is { } link)
             {
-                Repository.DeleteWorkingFile(entry.Path);
+                throw new MyGitException($"refusing to check out '{branch}': '{link}' is a symbolic link");
             }
+        }
+
+        foreach (var path in removals)
+        {
+            Repository.DeleteWorkingFile(path);
         }
 
         foreach (var (path, hash) in targetFiles)

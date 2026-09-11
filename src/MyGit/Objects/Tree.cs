@@ -118,11 +118,24 @@ public static class Tree
     {
         // '.' and '..' matter as much as '/': a tree is untrusted input, and checkout
         // materialises entry names as paths. An entry named '..' would write outside the
-        // repository, so it is refused here, at parse time, rather than at write time.
+        // repository, so it is refused here, at parse time, rather than at write time. An
+        // entry named '.mygit' would write into the object store and refs - a branch
+        // silently repointed - and '.git' into real Git's, so both are refused alongside it.
         if (entry.Name.Length == 0 || entry.Name is "." or ".." ||
-            entry.Name.Contains('/') || entry.Name.Contains('\0'))
+            entry.Name.Contains('/') || entry.Name.Contains('\0') ||
+            Repository.IsMetadataName(entry.Name))
         {
             throw new InvalidDataException($"tree entry has an unusable name '{entry.Name}'");
+        }
+
+        // Anything else is a symlink (120000), a submodule (160000), an executable (100755) or
+        // garbage, and every one of them would be handled as a regular file: a link's target
+        // path written out as content, a submodule's commit looked up as a blob, an executable
+        // bit dropped so the next write-tree changes the hash. Refusing the tree is the same
+        // call the working-tree scan makes about links: refuse rather than misrepresent.
+        if (entry.Mode is not (FileMode or DirectoryMode))
+        {
+            throw new InvalidDataException($"tree entry '{entry.Name}' has an unsupported mode '{entry.Mode}'");
         }
 
         if (!GitObject.IsValidHash(entry.Hash))

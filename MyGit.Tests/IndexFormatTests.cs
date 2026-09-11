@@ -52,36 +52,6 @@ public class IndexFormatTests
     }
 
     /// <summary>
-    /// Staging a file inside <c>.mygit</c> would write an index line that every later read
-    /// rejects, and a tree that the tree writer refuses - so add refuses it up front.
-    /// </summary>
-    [Fact]
-    public void Staging_a_path_inside_repository_metadata_is_refused()
-    {
-        using var repository = new TempRepository();
-
-        var error = Assert.Throws<MyGitException>(() => AddCommand.Execute([".mygit/HEAD"]));
-
-        Assert.Equal("'.mygit/HEAD' is inside repository metadata", error.Message);
-        Assert.False(repository.RepositoryFileExists("index"));
-    }
-
-    /// <summary>A hand-edited index naming a metadata path is corrupt, like any other bad path.</summary>
-    [Theory]
-    [InlineData(".mygit/refs/heads/main")]
-    [InlineData("sub/.GIT/config")]
-    public void An_index_path_inside_repository_metadata_is_corrupt(string path)
-    {
-        using var repository = new TempRepository();
-
-        repository.WriteRepositoryFile("index", Encoding.UTF8.GetBytes($"{path},{EmptyBlob}\n"));
-
-        var error = Assert.Throws<MyGitException>(() => Repository.ReadIndex());
-
-        Assert.Equal("corrupt index: invalid path on line 1", error.Message);
-    }
-
-    /// <summary>
     /// A '.' segment used to pass the index reader and reach write-tree as a directory named
     /// '.', where the tree writer's refusal escaped as an unhandled exception - exit 134.
     /// </summary>

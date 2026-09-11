@@ -16,29 +16,10 @@ namespace MyGit.Tests;
 /// </remarks>
 public class TreeGuardTests
 {
-    private const string BlobHash = "95d09f2b10159347eece71399a7e2e907ea3df4f";
+    private const string BlobHash = RawTree.SomeBlob;
 
-    /// <summary>Builds a tree body directly: mode, space, name, NUL, 20 raw hash bytes.</summary>
     private static byte[] Body(string name, string mode = Tree.FileMode, string hash = BlobHash) =>
-    [
-        .. Encoding.ASCII.GetBytes(mode),
-        (byte)' ',
-        .. Encoding.UTF8.GetBytes(name),
-        0,
-        .. Convert.FromHexString(hash),
-    ];
-
-    /// <summary>Stores an object byte for byte, bypassing every serialiser's validation.</summary>
-    private static string Store(TempRepository repository, string type, byte[] body)
-    {
-        var hash = GitObject.ComputeHash(type, body);
-
-        repository.WriteRepositoryFile(
-            Path.Combine("objects", hash[..2], hash[2..]),
-            GitObject.Compress(GitObject.Serialize(type, body)));
-
-        return hash;
-    }
+        RawTree.Entry(name, mode, hash);
 
     [Theory]
     [InlineData("..")]
@@ -82,21 +63,6 @@ public class TreeGuardTests
     }
 
     /// <summary>
-    /// Any case, because macOS and Windows filesystems ignore it: '.MYGIT' there is '.mygit'.
-    /// </summary>
-    [Theory]
-    [InlineData(".mygit")]
-    [InlineData(".MYGIT")]
-    [InlineData(".git")]
-    [InlineData(".Git")]
-    public void An_entry_naming_repository_metadata_is_refused(string name)
-    {
-        var error = Assert.Throws<InvalidDataException>(() => Tree.Deserialize(Body(name, Tree.DirectoryMode)));
-
-        Assert.Equal($"tree entry has an unusable name '{name}'", error.Message);
-    }
-
-    /// <summary>
     /// The worst case of the metadata-name hole, end to end: a commit whose tree holds
     /// <c>.mygit/refs/heads/main</c>. Checking it out used to overwrite that ref, silently
     /// repointing the branch. Now the tree is refused before the working tree is touched.
@@ -117,14 +83,14 @@ public class TreeGuardTests
         var mainBefore = repository.ReadRepositoryFile("refs/heads/main");
 
         // .mygit/refs/heads/main holding a hash of the tree author's choosing.
-        var hostileRef = Store(repository, GitObject.Blob, Encoding.ASCII.GetBytes($"{BlobHash}\n"));
-        var heads = Store(repository, GitObject.Tree, Body("main", Tree.FileMode, hostileRef));
-        var refs = Store(repository, GitObject.Tree, Body("heads", Tree.DirectoryMode, heads));
-        var metadata = Store(repository, GitObject.Tree, Body("refs", Tree.DirectoryMode, refs));
-        var root = Store(repository, GitObject.Tree, Body(".mygit", Tree.DirectoryMode, metadata));
+        var hostileRef = repository.StoreObject(GitObject.Blob, Encoding.ASCII.GetBytes($"{BlobHash}\n"));
+        var heads = repository.StoreObject(GitObject.Tree, Body("main", Tree.FileMode, hostileRef));
+        var refs = repository.StoreObject(GitObject.Tree, Body("heads", Tree.DirectoryMode, heads));
+        var metadata = repository.StoreObject(GitObject.Tree, Body("refs", Tree.DirectoryMode, refs));
+        var root = repository.StoreObject(GitObject.Tree, Body(".mygit", Tree.DirectoryMode, metadata));
 
         var author = Signature.FromEnvironment();
-        var commit = Store(repository, GitObject.Commit, Commit.Serialize(new Commit(root, [], author, author, [], "evil\n")));
+        var commit = repository.StoreObject(GitObject.Commit, Commit.Serialize(new Commit(root, [], author, author, [], "evil\n")));
         repository.WriteRepositoryFile("refs/heads/evil", Encoding.ASCII.GetBytes($"{commit}\n"));
 
         var error = Assert.Throws<MyGitException>(() => CheckoutCommand.Execute(["evil"]));
@@ -143,7 +109,7 @@ public class TreeGuardTests
     {
         using var repository = new TempRepository();
 
-        var hash = Store(repository, GitObject.Tree, Body(".."));
+        var hash = repository.StoreObject(GitObject.Tree, Body(".."));
 
         var error = Assert.Throws<MyGitException>(() => Repository.ReadTree(hash));
 

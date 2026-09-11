@@ -20,8 +20,22 @@ public static class AddCommand
         var targets = new List<(string Given, string IndexPath)>(args.Length);
         foreach (var arg in args)
         {
+            // Path policy before the filesystem: '.git' is refused as repository metadata
+            // whether it happens to be a file or a directory, not as "a directory".
+            var indexPath = Repository.NormalizePath(arg);
+
+            // Reading follows links. A path through one would stage whatever the link points
+            // at, outside the repository included, and a link itself would be stored as its
+            // target's content under 100644 - a file Git would say is not there.
+            if (Repository.FindLinkedComponent(indexPath) is { } link)
+            {
+                throw new MyGitException(link == indexPath
+                    ? $"'{arg}' is a symbolic link (not supported)"
+                    : $"'{arg}' is beyond a symbolic link '{link}'");
+            }
+
             Repository.RequireWorkingFile(arg);
-            targets.Add((arg, Repository.NormalizePath(arg)));
+            targets.Add((arg, indexPath));
         }
 
         // Pass 2: every path is known good, so write the blobs.

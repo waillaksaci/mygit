@@ -70,6 +70,100 @@ public class SymlinkGuardTests
     }
 
     /// <summary>
+    /// The first of the two read-side guards, and the Phase 9 decision: the scan neither follows
+    /// a directory link nor reports a file link. Until this test, nothing pinned it - deleting
+    /// the skip turned no test red, because the read guard below caught everything downstream.
+    /// </summary>
+    [SymlinkFact]
+    public void The_working_tree_scan_reports_nothing_through_a_link()
+    {
+        using var outside = new OutsideDirectory();
+        using var repository = new TempRepository();
+        File.WriteAllText(Path.Combine(outside.Location, "a.txt"), "outside content");
+        Directory.CreateSymbolicLink(Path.Combine(repository.Root, "sub"), outside.Location);
+        File.CreateSymbolicLink(Path.Combine(repository.Root, "link.txt"), Path.Combine(outside.Location, "a.txt"));
+        repository.WriteFile("real.txt", "inside");
+
+        Assert.Equal(["real.txt"], Repository.ScanWorkingDirectory());
+    }
+
+    /// <summary>The read-side twin: a path through a link is reported absent rather than read.</summary>
+    [SymlinkFact]
+    public void A_read_under_a_symlinked_directory_reports_the_file_absent()
+    {
+        using var outside = new OutsideDirectory();
+        using var repository = new TempRepository();
+        File.WriteAllText(Path.Combine(outside.Location, "a.txt"), "outside content");
+        Directory.CreateSymbolicLink(Path.Combine(repository.Root, "sub"), outside.Location);
+
+        Assert.False(Repository.TryReadWorkingFileFromRoot("sub/a.txt", out var contents));
+        Assert.Null(contents);
+    }
+
+    /// <summary>
+    /// Status and diff are guarded twice: the scan never reports a path through a link, and the
+    /// read refuses one. Either alone keeps outside content out, so this fails only if both go.
+    /// </summary>
+    [SymlinkFact]
+    public void Diff_never_shows_content_from_behind_a_symlinked_directory()
+    {
+        using var console = new ConsoleCapture();
+        using var outside = new OutsideDirectory();
+        using var repository = new TempRepository();
+        repository.WriteFile("sub/a.txt", "tracked content\n");
+        AddCommand.Execute(["sub/a.txt"]);
+
+        Directory.Delete(Path.Combine(repository.Root, "sub"), recursive: true);
+        File.WriteAllText(Path.Combine(outside.Location, "a.txt"), "outside content\n");
+        Directory.CreateSymbolicLink(Path.Combine(repository.Root, "sub"), outside.Location);
+
+        DiffCommand.Execute([]);
+
+        Assert.DoesNotContain("outside content", console.Output);
+        Assert.Contains("-tracked content", console.Output);
+    }
+
+    /// <summary>
+    /// add is the read path that was open: it read through the link and stored what it found
+    /// outside the repository as a blob, where diff --staged would then print it.
+    /// </summary>
+    [SymlinkFact]
+    public void Adding_a_path_beyond_a_symlinked_directory_stages_nothing()
+    {
+        using var outside = new OutsideDirectory();
+        using var repository = new TempRepository();
+        File.WriteAllText(Path.Combine(outside.Location, "a.txt"), "outside content");
+        Directory.CreateSymbolicLink(Path.Combine(repository.Root, "sub"), outside.Location);
+
+        var error = Assert.Throws<MyGitException>(() => AddCommand.Execute(["sub/a.txt"]));
+
+        var hash = GitObject.ComputeHash(GitObject.Blob, "outside content"u8);
+        Assert.False(repository.RepositoryFileExists(Path.Combine("objects", hash[..2], hash[2..])));
+        Assert.False(repository.RepositoryFileExists("index"));
+        Assert.Equal("'sub/a.txt' is beyond a symbolic link 'sub'", error.Message);
+    }
+
+    /// <summary>
+    /// A link staged as a file would be stored as its target's content under 100644, where Git
+    /// stores a link as 120000 holding the link path - a tree Git disagrees with.
+    /// </summary>
+    [SymlinkFact]
+    public void Adding_a_symlink_itself_stages_nothing()
+    {
+        using var outside = new OutsideDirectory();
+        using var repository = new TempRepository();
+        File.WriteAllText(Path.Combine(outside.Location, "target.txt"), "outside content");
+        File.CreateSymbolicLink(Path.Combine(repository.Root, "link.txt"), Path.Combine(outside.Location, "target.txt"));
+
+        var error = Assert.Throws<MyGitException>(() => AddCommand.Execute(["link.txt"]));
+
+        var hash = GitObject.ComputeHash(GitObject.Blob, "outside content"u8);
+        Assert.False(repository.RepositoryFileExists(Path.Combine("objects", hash[..2], hash[2..])));
+        Assert.False(repository.RepositoryFileExists("index"));
+        Assert.Equal("'link.txt' is a symbolic link (not supported)", error.Message);
+    }
+
+    /// <summary>
     /// The link can be the file itself, not only a parent: writing to it writes to its target.
     /// The target does not exist yet, so a dangling link has to be caught too.
     /// </summary>

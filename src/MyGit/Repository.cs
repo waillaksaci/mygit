@@ -559,18 +559,29 @@ public static class Repository
     /// </summary>
     /// <returns>
     /// False when the file is no longer there - it may have been removed between a scan and
-    /// this read, which is not an error worth failing a query over.
+    /// this read, which is not an error worth failing a query over - or when the path passes
+    /// through a link.
     /// </returns>
     /// <remarks>
-    /// Not fixed here: unlike <see cref="WriteWorkingFile"/> and <see cref="DeleteWorkingFile"/>,
-    /// this read still follows links. An index path such as <c>sub/a.txt</c> whose <c>sub</c> has
-    /// been replaced by a link to a directory outside the repository reads the outside file, so
-    /// status and diff can report on - and print - content that is not in the repository.
+    /// The read-side twin of the link check in <see cref="WriteWorkingFile"/>: reading
+    /// <c>sub/a.txt</c> when <c>sub</c> is a link to a directory outside the repository would
+    /// read the outside file, and status and diff would report on - and print - content that is
+    /// not in the repository. Such a path is treated as absent, which is how the working-tree
+    /// scan already treats links. Today every caller reads only paths the scan returned, so this
+    /// is the second of two guards rather than the only one; it also covers a link that appears
+    /// between the scan and the read.
     /// </remarks>
     /// <exception cref="MyGitException">No repository, or the file could not be read.</exception>
     public static bool TryReadWorkingFileFromRoot(string relativePath, [NotNullWhen(true)] out byte[]? contents)
     {
         var root = Find();
+
+        if (FindLinkedComponent(root, relativePath) is not null)
+        {
+            contents = null;
+            return false;
+        }
+
         var full = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
 
         if (!File.Exists(full))

@@ -56,6 +56,18 @@ internal sealed class TempRepository : IDisposable
         File.WriteAllBytes(full, contents);
     }
 
+    /// <summary>Stores an object byte for byte, bypassing every serialiser's validation.</summary>
+    public string StoreObject(string type, byte[] body)
+    {
+        var hash = GitObject.ComputeHash(type, body);
+
+        WriteRepositoryFile(
+            Path.Combine("objects", hash[..2], hash[2..]),
+            GitObject.Compress(GitObject.Serialize(type, body)));
+
+        return hash;
+    }
+
     public bool RepositoryFileExists(string relativePath) =>
         File.Exists(Path.Combine(Root, Repository.GitDirName, relativePath));
 

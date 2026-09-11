@@ -1,0 +1,373 @@
+# MyGit
+
+A Git implementation in C#. MyGit produces Git-compatible serialized objects and interoperates
+with Git for the tested subset.
+
+That subset is regular files and directories, SHA-1, loose objects, and the commands below.
+Within it, blobs, trees and commits are byte-identical to Git's, objects move between the two
+tools in both directions and pass `git fsck --strict`, and diff output matches
+`git diff --no-index` on the tested cases — all checked against real Git by
+[`scripts/verify-against-git.sh`](#scriptsverify-against-gitsh) on every push. Outside the subset
+MyGit refuses rather than approximates: it will not read a tree containing an executable file, a
+symlink or a submodule, and it cannot read packfiles at all. The first of those alone rules out
+reading most real repositories — this one included; see [Limitations](#limitations).
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `init [<path>]` | Create an empty repository |
+| `hash-object [-w] <file>` | Print a file's object hash; `-w` also stores it |
+| `cat-file [-t\|-s\|-p] <hash>` | Print an object's type, size, or raw content |
+| `add <file>...` | Stage file contents |
+| `write-tree` | Write the index out as tree objects, print the root hash |
+| `commit -m <message>` | Record the index as a new commit |
+| `log` | Walk first parents from HEAD |
+| `status` | Show staged, unstaged and untracked changes |
+| `branch [-d] [<name>]` | List, create, or delete branches |
+| `checkout <branch>` | Switch branches, updating the working tree, index and HEAD |
+| `diff [--staged \| <a> <b>]` | Show changes as a unified diff |
+
+## Verification
+
+Every layer is pinned to something outside this codebase: real Git, run side by side by a script;
+objects Git authored, stored in the test suite; and an exhaustive property test for the diff
+algorithm.
+
+### scripts/verify-against-git.sh
+
+One script runs every comparison against the `git` on your PATH and reports a PASS or FAIL line
+for each of its 69 checks:
+
+| Checks | Compared |
+| ---: | --- |
+| 8 | **Blob hashes.** `mygit hash-object` against `git hash-object`: text with and without a trailing newline, an empty file, binary content containing NUL, a non-ASCII filename, nested paths. |
+| 1 | **Tree hash.** Those eight files staged identically in both tools, `mygit write-tree` against `git write-tree` — nested directories, and `sub.txt` beside a directory `sub`, the ordering case that is easy to get wrong. |
+| 2 | **Commit hashes.** A root commit and a commit with a parent, with a fixed identity and date: `.mygit/refs/heads/main` against `git rev-parse HEAD`. |
+| 15 | **Git reads MyGit.** Every object MyGit wrote is copied into a fresh Git repository. `git cat-file -p` must succeed on each, and `git cat-file <type>` must return exactly the bytes MyGit stored. |
+| 1 | **`git fsck --strict`** over those objects, walking from MyGit's commit. |
+| 32 | **MyGit reads Git.** Every object Git wrote — sixteen, including a Git-made merge commit with a non-ASCII author and a multi-paragraph message — is copied into a fresh MyGit repository. For each: `mygit cat-file -t` and `-s` against Git's, and `mygit cat-file -p` against `git cat-file <type>`, byte for byte. |
+| 10 | **Unified diff.** The ten cases listed below, `mygit diff` against `git diff --no-index`, compared from the `---` line on. |
+
+```bash
+scripts/verify-against-git.sh                      # from any directory; exits 0 only if all 69 pass
+MYGIT=path/to/mygit scripts/verify-against-git.sh  # test a prebuilt binary instead of building one
+```
+
+The one prerequisite is real `git` on PATH. Without `MYGIT`, the script builds MyGit from the
+checkout, so it also needs the .NET SDK. It works in a temporary directory that is removed on
+exit, and switches off the machine's Git configuration for the run: a `commit.gpgsign` in
+someone's `~/.gitconfig` would otherwise change every commit hash. It never pipes away an exit
+status — a check that fails, or a command that fails between checks, makes the script exit
+non-zero and names what failed. Breaking tree ordering in `src/` fails the tree check, both
+commit checks and the fsck check, with Git itself reporting `treeNotSorted`. Breaking the
+`@@ -0,0` rule fails the two empty-file diff cases.
+
+What it does not cover: `status`, `checkout`, `branch` and `log` produce no bytes Git can be asked
+to agree with, so they are held to the test suite alone; and the diff cases exercise the
+working-tree form of `mygit diff`, not `--staged` or commit-to-commit. It covers only the tested
+subset — which is the point of the headline's wording.
+
+`.github/workflows/ci.yml` runs the build, the test suite and this script on every push and pull
+request, on Ubuntu with the runner's own Git.
+
+### By hand
+
+**Object hashes, against Git.** A hash match is a strong claim: a commit id covers the tree it
+points at, its parent, both signatures and the message, so if the commit hashes agree then
+everything beneath them agrees too. Run the two tools side by side on the same input:
+
+```bash
+mkdir /tmp/demo && cd /tmp/demo && git init -q
+dotnet run --project ~/mygit/src/MyGit -- init
+
+# Fix the identity so both tools produce the same commit, not just the same tree.
+export D="1788692601 +0300"
+export GIT_AUTHOR_NAME=Wail GIT_AUTHOR_EMAIL=wail@example.com GIT_AUTHOR_DATE="$D"
+export GIT_COMMITTER_NAME=Wail GIT_COMMITTER_EMAIL=wail@example.com GIT_COMMITTER_DATE="$D"
+export MYGIT_AUTHOR_NAME=Wail MYGIT_AUTHOR_EMAIL=wail@example.com MYGIT_AUTHOR_DATE="$D"
+
+printf 'hello world' > hw.txt
+git add hw.txt   && dotnet run --project ~/mygit/src/MyGit -- add hw.txt
+git commit -q -m first && dotnet run --project ~/mygit/src/MyGit -- commit -m first
+
+git rev-parse HEAD          # 1e88eb35a3d325992123c3501866e9f4e17e2e5a
+cat .mygit/refs/heads/main  # 1e88eb35a3d325992123c3501866e9f4e17e2e5a
+```
+
+Then hand Git the objects MyGit wrote and let it check them:
+
+```bash
+cp -R .mygit/objects/* .git/objects/
+git fsck --strict           # exit 0
+```
+
+`MYGIT_AUTHOR_NAME`, `MYGIT_AUTHOR_EMAIL` and `MYGIT_AUTHOR_DATE` exist for exactly this reason.
+They take the same values as their `GIT_*` counterparts, including the
+`<unix seconds> <+hhmm>` date format, so one value can be given to both tools. A malformed date
+is a fatal error rather than a silent fall back to the current time — otherwise a hash mismatch
+would look like a serialisation bug.
+
+**Diff output, against Git.** There is no hash to compare for a diff, so the unified output is
+compared as text against `git diff --no-index`. Ten hand-picked cases, all run by the script, are
+byte-identical: a change mid-file, at the first line, at the last line, two changes far enough
+apart to need separate hunks, two close enough to merge, a pure insertion, a pure deletion, a
+file with no trailing newline, and insertion into and deletion down to an empty file — the last
+two being the `@@ -0,0 +1,3 @@` zero-count rule that is easy to get wrong.
+
+### In the test suite
+
+**The diff algorithm, by exhaustive property test.** Myers' algorithm is checked over *all*
+132,496 ordered pairs of sequences up to length 5 over a three-symbol alphabet. Each pair
+asserts two properties: that taking the kept and deleted lines rebuilds the first input and the
+kept and inserted lines rebuild the second, and that the number of edits equals the true edit
+distance, computed independently with an LCS table rather than with Myers. That is a stronger
+guarantee than spot checks, and it paid immediately — it crashed on the first pair it tried, two
+empty inputs, exposing an array-bounds error no hand-written case in the suite covered.
+
+The test suite retains all of this. Known hashes verified against Git are hard-coded as
+constants, and five commit objects that Git authored are stored under
+`MyGit.Tests/testdata/commits/`, each named for the object id Git gave it, so the filename is
+itself an assertion.
+
+```bash
+dotnet test        # 247 tests
+```
+
+## On-disk layout
+
+```
+.mygit/
+  HEAD                  ref: refs/heads/main\n
+  index                 <path>,<hash>\n per staged file, sorted by path
+  objects/
+    95/                 first two hex characters of the hash
+      d09f2b...         remaining 38, zlib-compressed object
+  refs/
+    heads/
+      main              40 hex characters and a newline
+      feature/nested    a branch name containing '/' is a directory here
+```
+
+Objects are split across 256 directories by the first byte of their hash. A single flat
+directory holding every object in a repository degrades badly on most filesystems once it holds
+tens of thousands of entries; the fan-out keeps each directory small. MyGit uses Git's layout
+because it has to — the files must be readable in place by Git.
+
+## Object formats
+
+Every object is stored as `<type> <content length>\0<content>`, and its address is the SHA-1 of
+that whole byte sequence — header included. The length is the content's byte count, not the
+serialised total.
+
+**Blob** — the file's bytes, unmodified.
+
+**Tree** — a directory listing. Entries are concatenated with no separator:
+
+```
+<mode> <name>\0<20 raw bytes of hash>
+```
+
+The mode is `100644` for a file and `40000` for a directory, with no leading zero. The hash is
+20 raw bytes, never the 40 hex characters — writing the hex text is the most common way to get
+this wrong, and it produces an object Git will not read. Entries sort by name over their UTF-8
+bytes, with a directory compared as though its name ended in `/`; that is why `sub.txt` sorts
+before a directory named `sub`.
+
+**Commit** — text, one header per line:
+
+```
+tree <40 hex>
+parent <40 hex>        zero or more; omitted entirely on a root commit
+author <name> <<email>> <unix seconds> <+hhmm>
+committer <name> <<email>> <unix seconds> <+hhmm>
+
+<message>
+```
+
+A root commit has no `parent` line at all — not a zero hash, not a blank line. Unknown headers
+such as `gpgsig` and `encoding` are preserved verbatim, including values that continue across
+several lines each beginning with a space.
+
+## Architecture
+
+```
+src/MyGit/
+  Program.cs              argv dispatch; the only place a fatal error is formatted
+  GitObject.cs            hashing, zlib, the object header, name ordering, UTF-8 decoding
+  Repository.cs           every path and every File/Directory call
+  Snapshot.cs             gathers HEAD, the index and the working tree for comparison
+  Status.cs               the three-way comparison, as a pure function
+  CheckoutSafety.cs       whether a checkout would destroy unrecorded work
+  Diff.cs                 Myers' O(ND) algorithm over two line sequences
+  DiffText.cs             splitting content into lines; binary detection
+  UnifiedDiff.cs          hunks, context, and unified diff formatting
+  Objects/Tree.cs         tree serialisation and parsing
+  Objects/Commit.cs       commit serialisation, parsing, and signatures
+  Commands/*.cs           one file per command
+```
+
+Dependencies run one way: `Commands` → `Repository` → `GitObject` → disk.
+
+A command never opens a file. It has no `File.*`, no `Directory.*`, no `Path.*` — it asks
+`Repository` for bytes and hands bytes back. `Repository` is the only type that knows what a
+path looks like, and the only one that touches the filesystem; it neither hashes nor compresses.
+`GitObject`, the `Objects/` types, `Status`, `CheckoutSafety`, `Diff`, `DiffText` and
+`UnifiedDiff` are pure: values in, values out, no I/O. `Snapshot` is the one deliberate
+exception — it exists to read the three snapshots from disk so that `Status.Compare` need not.
+
+That split is what makes the interesting parts testable without a repository. The status truth
+table, the checkout safety rule and the whole diff algorithm are exercised by handing them
+dictionaries and string arrays.
+
+Compression sits in `GitObject` rather than `Repository` because zlib framing is part of the
+object format, not a property of where the object is stored. `GitObject` may therefore use
+`MemoryStream` and `ZLibStream`; that is not a layering violation, because no path is involved.
+
+## Building and testing
+
+Requires the .NET 10 SDK. The main project has no NuGet dependencies — BCL only. xUnit is
+confined to the test project.
+
+```bash
+dotnet build                              # solution: src/MyGit and MyGit.Tests
+dotnet test                               # 247 tests, about a second
+dotnet run --project src/MyGit -- <cmd>   # run a command
+scripts/verify-against-git.sh             # 69 checks against real Git
+```
+
+Most of that second is the exhaustive diff sweep; the rest of the suite runs in milliseconds.
+
+Test parallelism is disabled for the whole assembly. `Repository` resolves the repository root
+from the process working directory, the golden tests set `MYGIT_AUTHOR_*`, and command output is
+asserted by redirecting `Console.Out` — three pieces of per-process global state that would
+otherwise let concurrent tests corrupt each other's results.
+
+## Limitations
+
+Found rather than avoided. Each was measured.
+
+### Not implemented
+
+- No `.gitignore` support. `add` stages exactly the paths it is given.
+- Loose objects only. No packfiles, so nothing can be read from a packed repository, and nothing
+  is delta-compressed.
+- No merge, remotes, tags, rebase, reset, revert, or stash.
+- `add` only adds. Staging a deletion is not possible; removing a file from the working tree
+  leaves its entry in the index.
+- SHA-1 only. SHA-256 repositories are not supported.
+- File modes are always `100644` when MyGit writes. The executable bit is not recorded.
+- **MyGit cannot read a Git tree that contains an executable file** — which is most real
+  repositories. Git records any file with its executable bit set as mode `100755`, and MyGit
+  refuses every tree entry whose mode is not `100644` or `40000`: reading `100755` as `100644`
+  would drop the bit on checkout and change the tree hash on the next commit. This repository is
+  the example. Since `scripts/verify-against-git.sh` was committed as `100755`, MyGit cannot read
+  its own history from that commit on. With Git's objects copied into a MyGit repository, `log`
+  still walks every commit (it reads commits, not trees) and `diff` between the Phase 10 and
+  Phase 11 commits works, but anything that reads the Phase 13 tree stops with
+  `fatal: corrupt tree 737f7de…: tree entry 'verify-against-git.sh' has an unsupported mode '100755'`.
+  (That experiment worked only because this repository's objects happen to be loose in the
+  working copy — a clone from GitHub arrives as a packfile, and is unreadable for that reason
+  first.)
+- Symlinks (`120000`) and submodules (`160000`) in a tree are refused the same way, rather than
+  materialised as a regular file holding a link path or a commit hash.
+- Symlinks in the working tree are not tracked, and are never followed. The scan neither
+  follows nor reports them: following a directory link risks a cycle, and reading a file link
+  would store the *target's* content under mode `100644`, where Git stores mode `120000`
+  holding the link path. `add` refuses a link, and any path through one
+  (`'sub/a.txt' is beyond a symbolic link 'sub'`). `checkout` refuses before changing anything
+  if a path it would write or delete passes through a link, and `status` and `diff` treat such a
+  path as absent. Each existing path component is inspected on disk; the one gap left is a link
+  created concurrently, between that check and the write.
+- Empty directories are not reported, matching Git, which has no way to represent them.
+- `.gitattributes` diff drivers are not supported. The hunk-header section heading uses Git's
+  default rule only: the nearest preceding line whose first character is an ASCII letter, `_`,
+  or `$`.
+
+### Deliberate divergences from Git
+
+- `checkout` refuses whenever any tracked file has uncommitted changes. Git permits the switch
+  when the change cannot conflict with the target. The stricter rule is easier to state to a
+  user and harder to get subtly wrong.
+- Commit text and tree entry names must be valid UTF-8. Git stores both as opaque bytes and will
+  happily hold invalid sequences; MyGit refuses to read such an object, because substituting
+  U+FFFD would silently produce an object that cannot be written back unchanged. It means MyGit
+  rejects objects Git accepts.
+- `diff` decodes leniently, unlike commit and tree text. A file in some other encoding shows
+  replacement characters rather than being refused — diff output is display, not a round-trip,
+  and refusing would diverge from Git further than a replacement character does.
+- A path with any component named `.git` or `.mygit`, in any case, is refused — as a tree
+  entry, as an index line, and as an `add` argument, whether it names a file or a directory.
+  Git refuses `.git` in the same way. MyGit also refuses `.mygit`, because a tree entry by that
+  name would be checked out into MyGit's own object store and refs — a branch silently
+  repointed. It is a component check, not a prefix check: `.gitignore` and `.github/` are
+  ordinary paths. Git's further HFS+ and NTFS lookalikes (`GIT~1`, trailing dots and spaces,
+  ignorable Unicode code points) are not recognised.
+- A hand-edited index is held to the same rules as a written one: a repeated path, a `.` or
+  `..` segment, or a malformed hash is fatal and names the line.
+- Detached HEAD is rejected. A `HEAD` containing a bare hash instead of `ref: <path>` is a fatal
+  error rather than a partly-working state.
+- A stray non-ref file in `refs/heads/` — a `.DS_Store`, say — is read as a branch and reported
+  as a corrupt ref rather than ignored. Git behaves similarly.
+
+### Known differences in output
+
+- Minimal edit scripts may differ from Git's when a file contains repeated lines. Several edit
+  scripts are equally minimal and Myers alone does not choose between them; Git applies a
+  compaction pass (`xdl_change_compact`) to canonicalise where each change group sits, and MyGit
+  does not. Measured over 200 random file pairs: 23 produced different output, and all 23 had
+  identical edit counts. The output stays minimal and applies cleanly — the disagreement is only
+  about which of several identical lines is called the inserted one.
+- `diff` output omits Git's `diff --git`, `index` and `new file mode` preamble lines. It is
+  human-readable but **not consumable by `git apply`**, which needs those headers for modes and
+  renames.
+- Unknown commit headers are preserved but re-emitted after `committer`. That is where every Git
+  version observed places `gpgsig`, `encoding` and `mergetag`, and those round-trip exactly, but
+  it is an assumption rather than a proof. A producer that emitted an unknown header before
+  `author` would have it relocated, changing the object's hash.
+- The index is plain text and carries no stat data, unlike Git's binary index. `status` and
+  `diff` therefore re-hash every tracked file on every run, where Git compares mtime and size
+  first and only hashes what looks changed.
+
+## Notes
+
+Six things that cost real time. Five are cases where a component failed silently rather than
+loudly; the last is a property worth knowing before choosing an algorithm.
+
+`ZLibStream` creates its deflater on the first write, so writing zero bytes emits nothing at all
+— not the eight-byte empty zlib stream. `Flush()` does not force it either. Compressing an empty
+payload therefore produced a zero-byte file that Git reports as a truncated stream, and the
+round-trip test still passed because the decompressor accepted its own broken output.
+
+A truncated zlib stream does not throw on read: `ZLibStream` returns whatever inflated before the
+data ran out. The declared length in the object header is what catches this, which makes that
+check load-bearing rather than a redundant sanity test.
+
+Ordinal string comparison in .NET compares UTF-16 code units, which diverges from UTF-8 byte
+order for characters outside the Basic Multilingual Plane — a surrogate pair sorts before
+U+E000–U+FFFF, its UTF-8 encoding sorts after. Since tree entry order is hashed, a repository
+containing a filename with an emoji would have produced tree hashes that differ from Git's.
+
+`Tree.Deserialize` parsed entry names without validating them for several phases, and nothing
+noticed, because nothing read trees back yet. The moment `checkout` existed to materialise those
+names as paths, a tree containing an entry called `..` would have written outside the
+repository. Git will not create such an object — it fails its own fsck with `hasDotdot` — so the
+test fixture has to be assembled byte by byte. A dormant bug in a parser is invisible until
+something consumes what it produces.
+
+The fix for that left the same mistake in a new place. Before every write, checkout resolved the
+path with `Path.GetFullPath` and confirmed it still started with the repository root — but
+`GetFullPath` normalises `..` on the string and never consults the disk. `sub/file.txt` passed
+even when `sub` was a symlink to a directory outside the repository, and the write followed the
+link. The guard was on the string; the attack was on the filesystem. The fix inspects each
+existing path component on disk. The review that found it also found `add` reading through
+links in the other direction, and that a tree entry named `.mygit` could repoint a branch.
+
+Myers' cost is driven by the edit distance, not by file size. Ten thousand lines with a hundred
+changes is effectively free; two thousand lines with nothing in common exhausts the search
+budget and falls back to replacing the file wholesale. That asymmetry is the reason the budget
+is expressed as a maximum edit distance rather than a maximum line count.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

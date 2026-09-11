@@ -8,10 +8,11 @@ namespace MyGit.Commands;
 /// </summary>
 /// <remarks>
 /// The only command that writes to the working directory, and so the only one that can destroy
-/// work. Every refusal that can be decided up front - unsafe local changes, a link in the way, a
-/// tree that does not parse - is decided before anything is written. It is not atomic: blobs are
-/// read and files written one at a time, so a missing blob or an I/O error partway through leaves
-/// the files already written switched, with the index and HEAD still on the old branch.
+/// work. Every refusal that can be decided up front is decided before anything is written: unsafe
+/// local changes, a link in the way, an untracked file or directory in the way, a tree that does
+/// not parse, a blob that is missing, corrupt or not a blob. It is still not atomic - files are
+/// deleted and written one at a time, and an I/O error partway leaves the files already written
+/// switched, with the index and HEAD still on the old branch.
 /// </remarks>
 public static class CheckoutCommand
 {
@@ -54,6 +55,34 @@ public static class CheckoutCommand
             }
         }
 
+        // An untracked file where the target needs a directory, or an untracked directory where
+        // it needs a file, is invisible to the safety check and would fail the write partway.
+        var removing = removals.ToHashSet(StringComparer.Ordinal);
+        foreach (var path in targetFiles.Keys)
+        {
+            if (Repository.FindWriteObstruction(path, removing) is { } obstruction)
+            {
+                throw new MyGitException($"refusing to check out '{branch}': untracked '{obstruction}' is in the way of '{path}'");
+            }
+        }
+
+        // Every blob is read - located, decompressed and hash-checked by ReadObject - before the
+        // first file is touched, so a missing or corrupt object refuses the checkout with nothing
+        // changed instead of stopping it halfway. The price is holding the target's whole content
+        // in memory at once.
+        var contents = new Dictionary<string, byte[]>(targetFiles.Count, StringComparer.Ordinal);
+        foreach (var (path, file) in targetFiles)
+        {
+            var (type, bytes) = Repository.ReadObject(file.Hash);
+
+            if (type != GitObject.Blob)
+            {
+                throw new MyGitException($"refusing to check out '{branch}': '{path}' names a {type}, not a blob");
+            }
+
+            contents[path] = bytes;
+        }
+
         foreach (var path in removals)
         {
             Repository.DeleteWorkingFile(path);
@@ -61,8 +90,7 @@ public static class CheckoutCommand
 
         foreach (var (path, file) in targetFiles)
         {
-            var (_, contents) = Repository.ReadObject(file.Hash);
-            Repository.WriteWorkingFile(path, contents, executable: file.Mode == Tree.ExecutableMode);
+            Repository.WriteWorkingFile(path, contents[path], executable: file.Mode == Tree.ExecutableMode);
         }
 
         // The index must describe the tree that was just materialised. Without this, status

@@ -75,7 +75,11 @@ and every object exchanged is loose. It covers only the tested subset — which 
 headline's wording.
 
 `.github/workflows/ci.yml` runs the build, the test suite and this script on every push and pull
-request, on Ubuntu with the runner's own Git.
+request, on Ubuntu with the runner's own Git. It has been observed green, not just configured: run
+34621386573, for commit `a1dbf7f`, built with no warnings, passed all 263 tests of that commit
+with none skipped — so the symlink and executable-bit tests ran on Linux too — and passed all 100
+checks against Git 2.55.0. A README cannot report the run of the commit that contains it; for
+anything later, the Actions tab is the record.
 
 ### By hand
 
@@ -139,7 +143,7 @@ constants, and five commit objects that Git authored are stored under
 itself an assertion.
 
 ```bash
-dotnet test        # 263 tests
+dotnet test        # 268 tests
 ```
 
 ## On-disk layout
@@ -245,9 +249,22 @@ confined to the test project.
 
 ```bash
 dotnet build                              # solution: src/MyGit and MyGit.Tests
-dotnet test                               # 263 tests, about a second
+dotnet test                               # 268 tests, about a second
 dotnet run --project src/MyGit -- <cmd>   # run a command
 scripts/verify-against-git.sh             # 100 checks against real Git
+```
+
+`scripts/check-break.sh` proves a check can fail: it applies one deliberate break to a source
+file, rebuilds, runs the suite, and restores the file in an exit trap. It reports CAUGHT only when
+every expected test failed, and refuses to run the suite at all — reporting INVALID — when the
+result would mean nothing: the unbroken tree is not green, the break matched nothing or does not
+compile, or the binary the tests load did not change. A harness without those gates once
+reported a break as caught after it had failed to compile, having quietly run the previous
+binary.
+
+```bash
+scripts/check-break.sh --expect A_distinct_committer src/MyGit/Commands/CommitCommand.cs \
+    's/author, committer, \[\], message/author, author, [], message/'
 ```
 
 Most of that second is the exhaustive diff sweep; the rest of the suite runs in milliseconds.
@@ -303,21 +320,38 @@ script's executable bit, and writes back the tree hash Git gave it.
 
 ### What the safety checks guarantee
 
-Stated precisely, because each is weaker than it might sound.
+`checkout` is the one command that rewrites the working tree. It is not atomic, but "not atomic"
+is too coarse to be useful: what can go wrong falls into four categories, and each is handled
+differently.
 
-- **Symlinks.** A link that already exists in the working tree when a command inspects the path
-  is refused, never followed. Each existing component of the path is examined on disk, and
-  then the file is opened by path in a separate call. Nothing prevents another process from
-  replacing a component with a link between the check and the use, so the guards are not proof
-  against a concurrent attacker with write access to the working tree. Closing that window
-  needs the path walked with directory handles — `openat` with `O_NOFOLLOW` — which .NET does
-  not expose portably.
-- **`checkout` is not atomic.** It decides everything it can before writing: the working-tree
-  safety check, the link check, and parsing every tree in the target. But blobs are read, and
-  files deleted and written, one at a time. A failure partway — a missing or corrupt blob, a
-  full disk — leaves the files already written switched while the index and `HEAD` still name
-  the old branch. With a missing blob, `a.txt` was switched and `b.txt` was not, and `status`
-  then reported `a.txt` as modified.
+**1. Precondition failures — detected before any write.** Before the first file is deleted or
+written, `checkout` has checked the working tree for uncommitted changes, parsed every tree in
+the target, refused any symlink on a path it will write or delete, and refused an untracked file
+or directory standing where the target needs the other — an untracked `x` when the target has
+`x/y`, an untracked `x/notes.txt` when it has a file `x`. Any of these stops the checkout with
+nothing changed. The last two used to surface only when the write was attempted, after earlier
+files had already been switched.
+
+**2. Object-read failures — eliminated by reading ahead.** Every target blob is read into memory
+before the first write: located, decompressed, checked against its hash, and confirmed to be a
+blob rather than some other object a corrupt tree points at. A missing blob used to leave `a.txt`
+switched and `b.txt` not, with `HEAD` still on the old branch; the same checkout now stops with
+nothing changed. The price is memory — the target's whole content is held at once.
+
+**3. Filesystem write failures — still potentially partial.** Files are then deleted and written
+one at a time, followed by the index and then `HEAD`. An I/O error along the way — a full disk, a
+permission denied, a file locked by another program — leaves the files already written switched
+while the index and `HEAD` still name the old branch. Nothing is rolled back.
+
+**4. Concurrent filesystem mutation — outside the guarantee.** Every check above inspects the
+working tree and then acts on it in a separate call. Another process changing the tree in between
+is not defended against. For symlinks that is a security boundary worth stating exactly: a link
+that already exists when a command inspects the path is refused, never followed — each existing
+path component is examined on disk — but a component replaced by a link after the check and
+before the open is followed. The guards are not proof against a concurrent attacker with write
+access to the working tree. Closing that window needs the path walked with directory handles,
+`openat` with `O_NOFOLLOW`, which .NET does not expose portably. The same applies to `add` and to
+the reads behind `status` and `diff`.
 
 ### Deliberate divergences from Git
 

@@ -676,6 +676,104 @@ public static class Repository
     }
 
     /// <summary>
+    /// The first working-tree entry that would stop a file being written at
+    /// <paramref name="relativePath"/> once the tracked files in <paramref name="removals"/> are
+    /// gone, or null when nothing would.
+    /// </summary>
+    /// <remarks>
+    /// Two shapes block the write, and both are made of things the index does not track, so the
+    /// safety check never sees them: a parent component that exists as a file (an untracked
+    /// <c>x</c> when the target has <c>x/y</c>), and the path itself existing as a directory that
+    /// the removals will not empty (the target has a file <c>x</c>, the working tree an untracked
+    /// <c>x/notes.txt</c>). Found only when the write is attempted, either one would stop checkout
+    /// partway. Links are not followed; the link check has already refused any on these paths.
+    /// </remarks>
+    /// <exception cref="MyGitException">No repository, or the working tree could not be inspected.</exception>
+    public static string? FindWriteObstruction(string relativePath, IReadOnlySet<string> removals)
+    {
+        var root = Find();
+        var segments = relativePath.Split('/');
+        var current = root;
+
+        try
+        {
+            for (var i = 0; i < segments.Length; i++)
+            {
+                current = Path.Combine(current, segments[i]);
+                var shown = string.Join('/', segments[..(i + 1)]);
+                var isLast = i == segments.Length - 1;
+
+                if (Directory.Exists(current))
+                {
+                    if (isLast)
+                    {
+                        return FirstEntryLeftBehind(root, current, removals);
+                    }
+
+                    continue;
+                }
+
+                // A file where the target wants a file is overwritten, which the safety check has
+                // already approved. A file where it wants a directory must be one being removed.
+                if (File.Exists(current))
+                {
+                    return isLast || removals.Contains(shown) ? null : shown;
+                }
+
+                // Nothing exists from here down, so nothing below can be in the way.
+                return null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot inspect '{relativePath}': {ex.Message}");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The first entry beneath <paramref name="directory"/> that deleting the files in
+    /// <paramref name="removals"/> would leave behind - any other file, a link, or an empty
+    /// directory, none of which pruning removes - or null when the deletions would empty it and
+    /// pruning would then take the directory itself away.
+    /// </summary>
+    private static string? FirstEntryLeftBehind(string root, string directory, IReadOnlySet<string> removals)
+    {
+        var entries = Directory.EnumerateFileSystemEntries(directory).Order(StringComparer.Ordinal).ToList();
+
+        if (entries.Count == 0)
+        {
+            return Path.GetRelativePath(root, directory).Replace(Path.DirectorySeparatorChar, '/');
+        }
+
+        foreach (var entry in entries)
+        {
+            var relative = Path.GetRelativePath(root, entry).Replace(Path.DirectorySeparatorChar, '/');
+            var attributes = File.GetAttributes(entry);
+
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return relative;
+            }
+
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                if (FirstEntryLeftBehind(root, entry, removals) is { } left)
+                {
+                    return left;
+                }
+            }
+            else if (!removals.Contains(relative))
+            {
+                return relative;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Gives a file execute permission wherever it has read permission, or takes execute
     /// permission away entirely.
     /// </summary>

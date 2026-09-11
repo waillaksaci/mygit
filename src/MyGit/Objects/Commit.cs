@@ -15,7 +15,7 @@ public sealed record Signature(string Name, string Email, DateTimeOffset When)
     private const string DefaultEmail = "mygit@localhost";
 
     /// <summary>
-    /// Builds the signature for a new commit from <c>MYGIT_AUTHOR_NAME</c>,
+    /// Builds the author of a new commit from <c>MYGIT_AUTHOR_NAME</c>,
     /// <c>MYGIT_AUTHOR_EMAIL</c> and <c>MYGIT_AUTHOR_DATE</c>, falling back to defaults.
     /// </summary>
     /// <remarks>
@@ -24,30 +24,42 @@ public sealed record Signature(string Name, string Email, DateTimeOffset When)
     /// form as <c>GIT_AUTHOR_DATE</c>, so one value can be handed to both tools.
     /// </remarks>
     /// <exception cref="MyGitException">MYGIT_AUTHOR_DATE is set but unparseable.</exception>
-    public static Signature FromEnvironment()
+    public static Signature AuthorFromEnvironment() => FromEnvironment("MYGIT_AUTHOR", fallback: null);
+
+    /// <summary>
+    /// Builds the committer of a new commit from <c>MYGIT_COMMITTER_NAME</c>,
+    /// <c>MYGIT_COMMITTER_EMAIL</c> and <c>MYGIT_COMMITTER_DATE</c>. Each one that is unset
+    /// takes the author's value.
+    /// </summary>
+    /// <remarks>
+    /// Field by field, not all or nothing: setting only <c>MYGIT_COMMITTER_DATE</c> - a rebase
+    /// replayed later - keeps the author's name and email. Falling back to the author's
+    /// <see cref="When"/> rather than reading the clock again matters when neither date is set:
+    /// two calls to "now" can straddle a second boundary and give the two lines different times.
+    /// Real Git falls back to the configured identity instead; mygit has no configuration.
+    /// </remarks>
+    /// <exception cref="MyGitException">MYGIT_COMMITTER_DATE is set but unparseable.</exception>
+    public static Signature CommitterFromEnvironment(Signature author) => FromEnvironment("MYGIT_COMMITTER", author);
+
+    private static Signature FromEnvironment(string prefix, Signature? fallback)
     {
-        var name = Environment.GetEnvironmentVariable("MYGIT_AUTHOR_NAME");
-        var email = Environment.GetEnvironmentVariable("MYGIT_AUTHOR_EMAIL");
-        var date = Environment.GetEnvironmentVariable("MYGIT_AUTHOR_DATE");
+        var name = Environment.GetEnvironmentVariable($"{prefix}_NAME");
+        var email = Environment.GetEnvironmentVariable($"{prefix}_EMAIL");
+        var date = Environment.GetEnvironmentVariable($"{prefix}_DATE");
 
         return new Signature(
-            string.IsNullOrWhiteSpace(name) ? DefaultName : name,
-            string.IsNullOrWhiteSpace(email) ? DefaultEmail : email,
-            ResolveWhen(date));
+            !string.IsNullOrWhiteSpace(name) ? name : fallback?.Name ?? DefaultName,
+            !string.IsNullOrWhiteSpace(email) ? email : fallback?.Email ?? DefaultEmail,
+            !string.IsNullOrWhiteSpace(date) ? ParseEnvironmentDate($"{prefix}_DATE", date) : fallback?.When ?? DateTimeOffset.Now);
     }
 
-    private static DateTimeOffset ResolveWhen(string? date)
+    private static DateTimeOffset ParseEnvironmentDate(string variable, string date)
     {
-        if (string.IsNullOrWhiteSpace(date))
-        {
-            return DateTimeOffset.Now;
-        }
-
         // A malformed date must not quietly become "now": the resulting commit hash would
         // differ from Git's, and the mismatch would look like a serialisation bug.
         if (!TryParseDate(date.Trim(), out var when))
         {
-            throw new MyGitException($"invalid MYGIT_AUTHOR_DATE '{date}': expected '<unix seconds> <+hhmm>'");
+            throw new MyGitException($"invalid {variable} '{date}': expected '<unix seconds> <+hhmm>'");
         }
 
         return when;

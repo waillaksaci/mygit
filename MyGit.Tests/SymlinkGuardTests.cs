@@ -49,7 +49,7 @@ public class SymlinkGuardTests
         using var repository = new TempRepository();
         Directory.CreateSymbolicLink(Path.Combine(repository.Root, "sub"), outside.Location);
 
-        var error = Assert.Throws<MyGitException>(() => Repository.WriteWorkingFile("sub/escaped.txt", "x"u8));
+        var error = Assert.Throws<MyGitException>(() => Repository.WriteWorkingFile("sub/escaped.txt", "x"u8, executable: false));
 
         Assert.Empty(outside.Contents());
         Assert.Equal("refusing to write 'sub/escaped.txt': 'sub' is a symbolic link", error.Message);
@@ -174,7 +174,7 @@ public class SymlinkGuardTests
         using var repository = new TempRepository();
         File.CreateSymbolicLink(Path.Combine(repository.Root, "c.txt"), Path.Combine(outside.Location, "c.txt"));
 
-        var error = Assert.Throws<MyGitException>(() => Repository.WriteWorkingFile("c.txt", "x"u8));
+        var error = Assert.Throws<MyGitException>(() => Repository.WriteWorkingFile("c.txt", "x"u8, executable: false));
 
         Assert.Empty(outside.Contents());
         Assert.Equal("refusing to write 'c.txt': 'c.txt' is a symbolic link", error.Message);
@@ -188,10 +188,7 @@ public class SymlinkGuardTests
     [SymlinkFact]
     public void Checkout_refuses_a_symlinked_target_before_changing_anything()
     {
-        using var identity = new EnvironmentScope(
-            ("MYGIT_AUTHOR_NAME", "Wail"),
-            ("MYGIT_AUTHOR_EMAIL", "wail@example.com"),
-            ("MYGIT_AUTHOR_DATE", "1788692601 +0300"));
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var outside = new OutsideDirectory();
         using var repository = new TempRepository();

@@ -15,6 +15,39 @@ public static class UnifiedDiff
     private const string DevNull = "/dev/null";
 
     /// <summary>
+    /// The lines Git writes ahead of a file's diff: <c>diff --git</c>, then whichever mode
+    /// line applies - <c>new file mode</c>, <c>deleted file mode</c>, or <c>old mode</c> and
+    /// <c>new mode</c> when the mode changed. A null mode means the file does not exist on that
+    /// side.
+    /// </summary>
+    /// <remarks>
+    /// Git's <c>index &lt;old&gt;..&lt;new&gt;</c> line is the one header line not written. Its
+    /// hashes are abbreviated to whatever length keeps them unique in the whole object store,
+    /// which is a property of the repository rather than of the two files being compared.
+    /// </remarks>
+    public static string Header(string path, string? oldMode, string? newMode)
+    {
+        var header = new StringBuilder();
+        header.Append("diff --git a/").Append(path).Append(" b/").Append(path).Append('\n');
+
+        if (oldMode is null && newMode is not null)
+        {
+            header.Append("new file mode ").Append(newMode).Append('\n');
+        }
+        else if (newMode is null && oldMode is not null)
+        {
+            header.Append("deleted file mode ").Append(oldMode).Append('\n');
+        }
+        else if (oldMode != newMode)
+        {
+            header.Append("old mode ").Append(oldMode).Append('\n');
+            header.Append("new mode ").Append(newMode).Append('\n');
+        }
+
+        return header.ToString();
+    }
+
+    /// <summary>
     /// Formats the difference between two blobs. A null path means the file does not exist on
     /// that side, which Git writes as <c>/dev/null</c>.
     /// </summary>

@@ -7,11 +7,6 @@ namespace MyGit.Tests;
 /// </summary>
 public class CheckoutTests
 {
-    private static EnvironmentScope FixedIdentity() =>
-        new(("MYGIT_AUTHOR_NAME", "Wail"),
-            ("MYGIT_AUTHOR_EMAIL", "wail@example.com"),
-            ("MYGIT_AUTHOR_DATE", "1788692601 +0300"));
-
     private static string Read(TempRepository repository, string path) =>
         File.ReadAllText(Path.Combine(repository.Root, path));
 
@@ -43,7 +38,7 @@ public class CheckoutTests
     [Fact]
     public void Switching_branches_restores_contents_and_leaves_a_clean_tree()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = TwoBranches();
 
@@ -74,7 +69,7 @@ public class CheckoutTests
     [Fact]
     public void A_modified_tracked_file_refuses_the_checkout_and_nothing_is_written()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = TwoBranches();
 
@@ -94,7 +89,7 @@ public class CheckoutTests
     [Fact]
     public void An_untracked_file_the_target_does_not_contain_survives_the_switch()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = TwoBranches();
 
@@ -108,7 +103,7 @@ public class CheckoutTests
     [Fact]
     public void Creating_a_branch_does_not_switch_to_it()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = TwoBranches();
 
@@ -121,7 +116,7 @@ public class CheckoutTests
     [Fact]
     public void Checking_out_a_branch_that_does_not_exist_is_fatal()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = TwoBranches();
 
@@ -133,7 +128,7 @@ public class CheckoutTests
     [Fact]
     public void A_branch_cannot_be_created_twice_or_deleted_while_checked_out()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = TwoBranches();
 
@@ -149,7 +144,7 @@ public class CheckoutTests
     [Fact]
     public void A_branch_name_colliding_with_an_existing_ones_path_is_refused()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = TwoBranches();
 

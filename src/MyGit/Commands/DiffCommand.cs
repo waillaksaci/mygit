@@ -10,8 +10,8 @@ public static class DiffCommand
 
     public static int Execute(string[] args)
     {
-        IReadOnlyDictionary<string, string> before;
-        IReadOnlyDictionary<string, string> after;
+        IReadOnlyDictionary<string, TrackedFile> before;
+        IReadOnlyDictionary<string, TrackedFile> after;
 
         // Only the working tree holds content that is not in the object store.
         var afterIsWorkingTree = false;
@@ -23,7 +23,7 @@ public static class DiffCommand
 
                 // Tracked paths only. An untracked file is not a change to anything the index
                 // knows about, so it belongs to status, not diff - which is what Git does.
-                after = Tracked(Snapshot.WorkingDirectory(), before);
+                after = Tracked(Snapshot.WorkingDirectory(before), before);
                 afterIsWorkingTree = true;
                 break;
 
@@ -44,22 +44,30 @@ public static class DiffCommand
 
         foreach (var path in Paths(before, after))
         {
-            before.TryGetValue(path, out var oldHash);
-            after.TryGetValue(path, out var newHash);
+            var existedBefore = before.TryGetValue(path, out var old);
+            var existsAfter = after.TryGetValue(path, out var current);
 
-            // Unchanged files are the overwhelming majority; comparing hashes skips them
+            // Unchanged files are the overwhelming majority; comparing hash and mode skips them
             // without reading a byte.
-            if (oldHash == newHash)
+            if (existedBefore && existsAfter && old == current)
             {
                 continue;
             }
 
-            var oldText = DiffText.FromBytes(oldHash is null ? [] : Repository.ReadObject(oldHash).Content);
-            var newText = DiffText.FromBytes(newHash is null ? [] : ReadAfter(path, newHash, afterIsWorkingTree));
+            Console.Write(UnifiedDiff.Header(path, existedBefore ? old.Mode : null, existsAfter ? current.Mode : null));
+
+            // A change of mode alone has no content to show: Git prints the header and stops.
+            if (existedBefore && existsAfter && old.Hash == current.Hash)
+            {
+                continue;
+            }
+
+            var oldText = DiffText.FromBytes(existedBefore ? Repository.ReadObject(old.Hash).Content : []);
+            var newText = DiffText.FromBytes(existsAfter ? ReadAfter(path, current.Hash, afterIsWorkingTree) : []);
 
             Console.Write(UnifiedDiff.Format(
-                oldHash is null ? null : path,
-                newHash is null ? null : path,
+                existedBefore ? path : null,
+                existsAfter ? path : null,
                 oldText,
                 newText));
         }
@@ -69,17 +77,17 @@ public static class DiffCommand
     }
 
     /// <summary>Restricts a working-tree snapshot to the paths the index tracks.</summary>
-    private static IReadOnlyDictionary<string, string> Tracked(
-        IReadOnlyDictionary<string, string> workingDirectory,
-        IReadOnlyDictionary<string, string> index)
+    private static IReadOnlyDictionary<string, TrackedFile> Tracked(
+        IReadOnlyDictionary<string, TrackedFile> workingDirectory,
+        IReadOnlyDictionary<string, TrackedFile> index)
     {
-        var tracked = new Dictionary<string, string>(StringComparer.Ordinal);
+        var tracked = new Dictionary<string, TrackedFile>(StringComparer.Ordinal);
 
-        foreach (var (path, hash) in workingDirectory)
+        foreach (var (path, file) in workingDirectory)
         {
             if (index.ContainsKey(path))
             {
-                tracked[path] = hash;
+                tracked[path] = file;
             }
         }
 
@@ -100,7 +108,7 @@ public static class DiffCommand
         return Repository.TryReadWorkingFileFromRoot(path, out var contents) ? contents : [];
     }
 
-    private static IReadOnlyDictionary<string, string> TreeOf(string revision) =>
+    private static IReadOnlyDictionary<string, TrackedFile> TreeOf(string revision) =>
         Repository.ReadTreeRecursive(Repository.ReadCommit(ResolveCommit(revision)).Tree);
 
     /// <summary>
@@ -122,8 +130,8 @@ public static class DiffCommand
     }
 
     private static IEnumerable<string> Paths(
-        IReadOnlyDictionary<string, string> before,
-        IReadOnlyDictionary<string, string> after)
+        IReadOnlyDictionary<string, TrackedFile> before,
+        IReadOnlyDictionary<string, TrackedFile> after)
     {
         var paths = before.Keys.Union(after.Keys, StringComparer.Ordinal).ToList();
         paths.Sort(static (left, right) => Utf8NameComparer.CompareNames(left, right));

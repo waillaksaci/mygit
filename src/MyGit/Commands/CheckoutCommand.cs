@@ -1,3 +1,5 @@
+using MyGit.Objects;
+
 namespace MyGit.Commands;
 
 /// <summary>
@@ -6,7 +8,10 @@ namespace MyGit.Commands;
 /// </summary>
 /// <remarks>
 /// The only command that writes to the working directory, and so the only one that can destroy
-/// work. Everything is decided before anything is written.
+/// work. Every refusal that can be decided up front - unsafe local changes, a link in the way, a
+/// tree that does not parse - is decided before anything is written. It is not atomic: blobs are
+/// read and files written one at a time, so a missing blob or an I/O error partway through leaves
+/// the files already written switched, with the index and HEAD still on the old branch.
 /// </remarks>
 public static class CheckoutCommand
 {
@@ -54,15 +59,15 @@ public static class CheckoutCommand
             Repository.DeleteWorkingFile(path);
         }
 
-        foreach (var (path, hash) in targetFiles)
+        foreach (var (path, file) in targetFiles)
         {
-            var (_, contents) = Repository.ReadObject(hash);
-            Repository.WriteWorkingFile(path, contents);
+            var (_, contents) = Repository.ReadObject(file.Hash);
+            Repository.WriteWorkingFile(path, contents, executable: file.Mode == Tree.ExecutableMode);
         }
 
         // The index must describe the tree that was just materialised. Without this, status
         // compares the new working tree against the old index and calls everything deleted.
-        Repository.WriteIndex(targetFiles.Select(file => new IndexEntry(file.Key, file.Value)));
+        Repository.WriteIndex(targetFiles.Select(file => new IndexEntry(file.Key, file.Value.Hash, file.Value.Mode)));
 
         // HEAD last: a failure above leaves it naming the branch we are still on.
         Repository.SetHead(Repository.BranchRef(branch));
@@ -72,7 +77,7 @@ public static class CheckoutCommand
         return 0;
     }
 
-    private static void RequireSafe(IReadOnlyDictionary<string, string> targetFiles)
+    private static void RequireSafe(IReadOnlyDictionary<string, TrackedFile> targetFiles)
     {
         var blocking = CheckoutSafety.BlockingPaths(Snapshot.Current(), targetFiles);
 

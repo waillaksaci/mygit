@@ -335,20 +335,7 @@ public static class Repository
             var number = (i + 1).ToString(CultureInfo.InvariantCulture);
             var line = lines[i];
 
-            // Last comma, not first: a path may contain commas, a hash may not.
-            var separator = line.LastIndexOf(',');
-            if (separator < 0)
-            {
-                throw new MyGitException($"corrupt index: missing separator on line {number}");
-            }
-
-            var entryPath = line[..separator];
-            var hash = line[(separator + 1)..];
-
-            if (!GitObject.IsValidHash(hash))
-            {
-                throw new MyGitException($"corrupt index: invalid hash on line {number}");
-            }
+            var (entryPath, hash, mode) = ParseIndexLine(line, number);
 
             if (!IsWorkingTreePath(entryPath))
             {
@@ -363,7 +350,7 @@ public static class Repository
                 throw new MyGitException($"corrupt index: duplicate path on line {number}");
             }
 
-            entries.Add(new IndexEntry(entryPath, hash));
+            entries.Add(new IndexEntry(entryPath, hash, mode));
         }
 
         entries.Sort(ByPath);
@@ -372,8 +359,49 @@ public static class Repository
     }
 
     /// <summary>
-    /// Replaces the staging area. Entries are sorted before writing, and the file is swapped
-    /// into place atomically: a half-written index would lose staged work.
+    /// Splits one index line into path, hash and mode.
+    /// </summary>
+    /// <remarks>
+    /// The format is <c>&lt;path&gt;,&lt;hash&gt;,&lt;mode&gt;</c>, split from the right: a path
+    /// may contain commas, a hash and a mode may not. A line with no mode field -
+    /// <c>&lt;path&gt;,&lt;hash&gt;</c>, as every index was written before modes were recorded -
+    /// is a regular file. The two cannot be confused, because a mode is never 40 hex characters.
+    /// </remarks>
+    private static (string Path, string Hash, string Mode) ParseIndexLine(string line, string number)
+    {
+        var last = line.LastIndexOf(',');
+        if (last < 0)
+        {
+            throw new MyGitException($"corrupt index: missing separator on line {number}");
+        }
+
+        var lastField = line[(last + 1)..];
+
+        if (GitObject.IsValidHash(lastField))
+        {
+            return (line[..last], lastField, Tree.FileMode);
+        }
+
+        var middle = last > 0 ? line.LastIndexOf(',', last - 1) : -1;
+        var hash = middle < 0 ? null : line[(middle + 1)..last];
+
+        if (hash is null || !GitObject.IsValidHash(hash))
+        {
+            throw new MyGitException($"corrupt index: invalid hash on line {number}");
+        }
+
+        if (!Tree.IsFileMode(lastField))
+        {
+            throw new MyGitException($"corrupt index: invalid mode on line {number}");
+        }
+
+        return (line[..middle], hash, lastField);
+    }
+
+    /// <summary>
+    /// Replaces the staging area, one <c>&lt;path&gt;,&lt;hash&gt;,&lt;mode&gt;</c> line per entry.
+    /// Entries are sorted before writing, and the file is swapped into place with a rename: a
+    /// half-written index would lose staged work.
     /// </summary>
     /// <exception cref="MyGitException">No repository, or the index could not be written.</exception>
     public static void WriteIndex(IEnumerable<IndexEntry> entries)
@@ -387,7 +415,7 @@ public static class Repository
         var builder = new StringBuilder();
         foreach (var entry in sorted)
         {
-            builder.Append(entry.Path).Append(',').Append(entry.Hash).Append('\n');
+            builder.Append(entry.Path).Append(',').Append(entry.Hash).Append(',').Append(entry.Mode).Append('\n');
         }
 
         var temporary = Path.Combine(GitDir(root), $"tmp_index_{Guid.NewGuid():N}");
@@ -500,7 +528,7 @@ public static class Repository
                 throw new MyGitException($"cannot build tree: '{entry.Path}' is both a file and a directory");
             }
 
-            node.Files[name] = entry.Hash;
+            node.Files[name] = new TrackedFile(entry.Hash, entry.Mode);
         }
 
         return WriteTree(root);
@@ -513,9 +541,9 @@ public static class Repository
     {
         var entries = new List<TreeEntry>(node.Files.Count + node.Directories.Count);
 
-        foreach (var (name, hash) in node.Files)
+        foreach (var (name, file) in node.Files)
         {
-            entries.Add(new TreeEntry(Tree.FileMode, name, hash));
+            entries.Add(new TreeEntry(file.Mode, name, file.Hash));
         }
 
         foreach (var (name, child) in node.Directories)
@@ -548,7 +576,7 @@ public static class Repository
     /// <summary>One directory while a tree is being assembled. Order is Tree.Serialize's job.</summary>
     private sealed class DirectoryNode
     {
-        public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, TrackedFile> Files { get; } = new(StringComparer.Ordinal);
 
         public Dictionary<string, DirectoryNode> Directories { get; } = new(StringComparer.Ordinal);
     }
@@ -609,11 +637,13 @@ public static class Repository
     /// could name an entry that resolves outside the repository. The name is checked, and then
     /// the resolved path is checked again against the root - the second test costs nothing and
     /// does not depend on the first being complete. Both of those are checks on the string;
-    /// the third, for links, is the one on the filesystem. Mode is always 100644; the
-    /// executable bit is not recorded.
+    /// the third, for links, is the one on the filesystem.
     /// </remarks>
+    /// <param name="relativePath">Repo-root-relative, <c>/</c>-separated.</param>
+    /// <param name="contents">The blob's bytes.</param>
+    /// <param name="executable">Whether the tree records the file as <c>100755</c>.</param>
     /// <exception cref="MyGitException">The path is unsafe, or the file could not be written.</exception>
-    public static void WriteWorkingFile(string relativePath, ReadOnlySpan<byte> contents)
+    public static void WriteWorkingFile(string relativePath, ReadOnlySpan<byte> contents, bool executable)
     {
         if (!IsWorkingTreePath(relativePath))
         {
@@ -637,10 +667,89 @@ public static class Repository
         {
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
             File.WriteAllBytes(full, contents);
+            SetExecutable(full, executable);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new MyGitException($"cannot write '{relativePath}': {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Gives a file execute permission wherever it has read permission, or takes execute
+    /// permission away entirely.
+    /// </summary>
+    /// <remarks>
+    /// Git records one bit - executable or not - so that is all checkout restores. Following
+    /// the read bits reproduces what the umask allowed: a new file created 0644 becomes 0755,
+    /// one created 0600 becomes 0700, which is what Git's own 0777-minus-umask gives. The bit
+    /// is cleared explicitly as well as set, because writing over an existing file keeps that
+    /// file's permissions - an executable replaced by a regular file would otherwise stay
+    /// executable. Windows has no such bit, and nothing is changed there.
+    /// </remarks>
+    private static void SetExecutable(string fullPath, bool executable)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        const UnixFileMode anyExecute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+
+        var current = File.GetUnixFileMode(fullPath);
+        var wanted = current & ~anyExecute;
+
+        if (executable)
+        {
+            wanted |= UnixFileMode.UserExecute;
+            wanted |= current.HasFlag(UnixFileMode.GroupRead) ? UnixFileMode.GroupExecute : UnixFileMode.None;
+            wanted |= current.HasFlag(UnixFileMode.OtherRead) ? UnixFileMode.OtherExecute : UnixFileMode.None;
+        }
+
+        if (wanted != current)
+        {
+            File.SetUnixFileMode(fullPath, wanted);
+        }
+    }
+
+    /// <summary>
+    /// The mode Git would record for a working-tree file, named relative to the current
+    /// directory: <c>100755</c> when its owner may execute it, <c>100644</c> otherwise.
+    /// </summary>
+    /// <returns>
+    /// Null where the filesystem has no executable bit - Windows - so that the caller keeps the
+    /// mode it already knows, as Git does with <c>core.fileMode</c> off.
+    /// </returns>
+    /// <exception cref="MyGitException">The file could not be inspected.</exception>
+    public static string? WorkingFileMode(string path) => ModeOf(ResolvePath(path), path);
+
+    /// <summary>
+    /// <see cref="WorkingFileMode"/> for a repo-root-relative, <c>/</c>-separated path. A file
+    /// that has vanished since it was listed has no mode to report, and gives null too.
+    /// </summary>
+    /// <exception cref="MyGitException">No repository, or the file could not be inspected.</exception>
+    public static string? WorkingFileModeFromRoot(string relativePath) =>
+        ModeOf(Path.Combine(Find(), relativePath.Replace('/', Path.DirectorySeparatorChar)), relativePath);
+
+    private static string? ModeOf(string fullPath, string displayPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            // Git's rule exactly: the owner's execute bit decides, and no other bit is recorded.
+            return File.GetUnixFileMode(fullPath).HasFlag(UnixFileMode.UserExecute) ? Tree.ExecutableMode : Tree.FileMode;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MyGitException($"cannot inspect '{displayPath}': {ex.Message}");
         }
     }
 
@@ -874,23 +983,23 @@ public static class Repository
 
     /// <summary>
     /// Walks a tree and its subtrees, returning every file as a repo-root-relative,
-    /// <c>/</c>-separated path mapped to its blob hash.
+    /// <c>/</c>-separated path mapped to its blob hash and mode.
     /// </summary>
     /// <remarks>
     /// The result has the same shape as the index, which is what makes the two directly
     /// comparable.
     /// </remarks>
     /// <exception cref="MyGitException">Any object in the tree is missing or malformed.</exception>
-    public static IReadOnlyDictionary<string, string> ReadTreeRecursive(string hash)
+    public static IReadOnlyDictionary<string, TrackedFile> ReadTreeRecursive(string hash)
     {
-        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        var files = new Dictionary<string, TrackedFile>(StringComparer.Ordinal);
 
         CollectTree(hash, prefix: string.Empty, files);
 
         return files;
     }
 
-    private static void CollectTree(string hash, string prefix, Dictionary<string, string> files)
+    private static void CollectTree(string hash, string prefix, Dictionary<string, TrackedFile> files)
     {
         foreach (var entry in ReadTree(hash))
         {
@@ -902,7 +1011,7 @@ public static class Repository
             }
             else
             {
-                files[path] = entry.Hash;
+                files[path] = new TrackedFile(entry.Hash, entry.Mode);
             }
         }
     }
@@ -1268,9 +1377,20 @@ public static class Repository
 }
 
 /// <summary>
-/// One staged file: a repo-root-relative, <c>/</c>-separated path and the blob it hashes to.
+/// One staged file: a repo-root-relative, <c>/</c>-separated path, the blob it hashes to, and
+/// its mode - <c>100644</c> or <c>100755</c>.
 /// </summary>
-public sealed record IndexEntry(string Path, string Hash);
+public sealed record IndexEntry(string Path, string Hash, string Mode);
+
+/// <summary>
+/// A file as a snapshot records it: the blob it hashes to, and its mode - <c>100644</c> or
+/// <c>100755</c>.
+/// </summary>
+/// <remarks>
+/// Record equality compares both, so a change of mode alone is a change - which is how Git
+/// reports <c>chmod +x</c> on a tracked file.
+/// </remarks>
+public readonly record struct TrackedFile(string Hash, string Mode);
 
 /// <summary>
 /// A failure caused by the user or their working tree: reported as one line, never a stack trace.

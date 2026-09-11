@@ -71,13 +71,15 @@ public class OrderingTests
 
         Repository.WriteIndex(
         [
-            new IndexEntry("😀.txt", BlobHash),
-            new IndexEntry("Ａ.txt", BlobHash),
-            new IndexEntry("a.txt", BlobHash),
+            new IndexEntry("😀.txt", BlobHash, Tree.FileMode),
+            new IndexEntry("Ａ.txt", BlobHash, Tree.FileMode),
+            new IndexEntry("a.txt", BlobHash, Tree.FileMode),
         ]);
 
         var lines = Encoding.UTF8.GetString(repository.ReadRepositoryFile("index")).TrimEnd('\n').Split('\n');
 
-        Assert.Equal(["a.txt", "Ａ.txt", "😀.txt"], lines.Select(line => line[..line.LastIndexOf(',')]));
+        Assert.Equal(
+            [$"a.txt,{BlobHash},100644", $"Ａ.txt,{BlobHash},100644", $"😀.txt,{BlobHash},100644"],
+            lines);
     }
 }

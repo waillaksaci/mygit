@@ -1,3 +1,5 @@
+using MyGit.Objects;
+
 namespace MyGit;
 
 /// <summary>
@@ -10,36 +12,52 @@ namespace MyGit;
 internal static class Snapshot
 {
     /// <summary>HEAD's tree, flattened. Empty when the branch has no commits yet.</summary>
-    public static IReadOnlyDictionary<string, string> Head()
+    public static IReadOnlyDictionary<string, TrackedFile> Head()
     {
         var head = Repository.ResolveHead();
 
         return head is null
-            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            ? new Dictionary<string, TrackedFile>(StringComparer.Ordinal)
             : Repository.ReadTreeRecursive(Repository.ReadCommit(head).Tree);
     }
 
-    public static IReadOnlyDictionary<string, string> Index() =>
-        Repository.ReadIndex().ToDictionary(entry => entry.Path, entry => entry.Hash, StringComparer.Ordinal);
+    public static IReadOnlyDictionary<string, TrackedFile> Index() =>
+        Repository.ReadIndex().ToDictionary(
+            entry => entry.Path,
+            entry => new TrackedFile(entry.Hash, entry.Mode),
+            StringComparer.Ordinal);
 
     /// <summary>
-    /// Working files by path, hashed as blobs. Nothing is written: the index carries no stat
-    /// data, so every tracked file is re-hashed on every call.
+    /// Working files by path, hashed as blobs, with the mode Git would record for each.
+    /// Nothing is written: the index carries no stat data, so every tracked file is re-hashed
+    /// on every call.
     /// </summary>
-    public static IReadOnlyDictionary<string, string> WorkingDirectory()
+    /// <param name="index">
+    /// Supplies the mode where the filesystem cannot - Windows has no executable bit - so a
+    /// file there keeps the mode it was staged with instead of reading as a change.
+    /// </param>
+    public static IReadOnlyDictionary<string, TrackedFile> WorkingDirectory(IReadOnlyDictionary<string, TrackedFile> index)
     {
-        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        var files = new Dictionary<string, TrackedFile>(StringComparer.Ordinal);
 
         foreach (var path in Repository.ScanWorkingDirectory())
         {
             if (Repository.TryReadWorkingFileFromRoot(path, out var contents))
             {
-                files[path] = GitObject.ComputeHash(GitObject.Blob, contents);
+                var mode = Repository.WorkingFileModeFromRoot(path)
+                    ?? (index.TryGetValue(path, out var staged) ? staged.Mode : Tree.FileMode);
+
+                files[path] = new TrackedFile(GitObject.ComputeHash(GitObject.Blob, contents), mode);
             }
         }
 
         return files;
     }
 
-    public static StatusResult Current() => Status.Compare(Head(), Index(), WorkingDirectory());
+    public static StatusResult Current()
+    {
+        var index = Index();
+
+        return Status.Compare(Head(), index, WorkingDirectory(index));
+    }
 }

@@ -7,11 +7,6 @@ namespace MyGit.Tests;
 /// </summary>
 public class DiffCommandTests
 {
-    private static EnvironmentScope FixedIdentity() =>
-        new(("MYGIT_AUTHOR_NAME", "Wail"),
-            ("MYGIT_AUTHOR_EMAIL", "wail@example.com"),
-            ("MYGIT_AUTHOR_DATE", "1788692601 +0300"));
-
     private static string Numbered(int count, string suffix = "") =>
         string.Concat(Enumerable.Range(1, count).Select(i => $"line {i}{suffix}\n"));
 
@@ -28,7 +23,7 @@ public class DiffCommandTests
     [Fact]
     public void A_modified_tracked_file_is_shown_against_the_index()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var repository = new TempRepository();
 
         repository.WriteFile("f.txt", Numbered(10));
@@ -43,6 +38,7 @@ public class DiffCommandTests
 
         Assert.Equal(
             """
+            diff --git a/f.txt b/f.txt
             --- a/f.txt
             +++ b/f.txt
             @@ -2,7 +2,7 @@ line 1
@@ -70,7 +66,7 @@ public class DiffCommandTests
     [Fact]
     public void An_untracked_file_does_not_appear_in_diff()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var repository = new TempRepository();
 
         repository.WriteFile("tracked.txt", "one\n");
@@ -102,7 +98,7 @@ public class DiffCommandTests
     [Fact]
     public void A_clean_tree_produces_no_output()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var repository = new TempRepository();
 
         repository.WriteFile("f.txt", "unchanged\n");
@@ -120,7 +116,7 @@ public class DiffCommandTests
     [Fact]
     public void Staged_shows_the_index_against_head()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var repository = new TempRepository();
 
         repository.WriteFile("f.txt", "one\n");
@@ -148,7 +144,7 @@ public class DiffCommandTests
     [Fact]
     public void A_deleted_file_diffs_against_dev_null()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var repository = new TempRepository();
 
         repository.WriteFile("gone.txt", "content\n");
@@ -163,14 +159,14 @@ public class DiffCommandTests
 
         var diff = Output(() => DiffCommand.Execute([]));
 
-        Assert.StartsWith("--- a/gone.txt\n+++ /dev/null\n", diff);
+        Assert.StartsWith("diff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\n--- a/gone.txt\n+++ /dev/null\n", diff);
         Assert.Contains("-content\n", diff);
     }
 
     [Fact]
     public void Two_branches_can_be_diffed_by_name()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var repository = new TempRepository();
 
         repository.WriteFile("f.txt", "on main\n");
@@ -202,7 +198,7 @@ public class DiffCommandTests
     [Fact]
     public void An_unknown_revision_is_fatal()
     {
-        using var identity = FixedIdentity();
+        using var identity = EnvironmentScope.FixedIdentity();
         using var repository = new TempRepository();
 
         using var console = new ConsoleCapture();

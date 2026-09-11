@@ -15,6 +15,12 @@ public static class Tree
 {
     public const string FileMode = "100644";
 
+    /// <summary>A regular file whose owner may execute it. Git records no other permission bits.</summary>
+    public const string ExecutableMode = "100755";
+
+    /// <summary>Whether a mode names a file - regular or executable - rather than a directory.</summary>
+    public static bool IsFileMode(string mode) => mode is FileMode or ExecutableMode;
+
     /// <summary>Directory mode, with no leading zero: Git writes <c>40000</c>, not <c>040000</c>.</summary>
     public const string DirectoryMode = "40000";
 
@@ -128,12 +134,11 @@ public static class Tree
             throw new InvalidDataException($"tree entry has an unusable name '{entry.Name}'");
         }
 
-        // Anything else is a symlink (120000), a submodule (160000), an executable (100755) or
-        // garbage, and every one of them would be handled as a regular file: a link's target
-        // path written out as content, a submodule's commit looked up as a blob, an executable
-        // bit dropped so the next write-tree changes the hash. Refusing the tree is the same
-        // call the working-tree scan makes about links: refuse rather than misrepresent.
-        if (entry.Mode is not (FileMode or DirectoryMode))
+        // Anything else is a symlink (120000), a submodule (160000) or garbage, and every one of
+        // them would be handled as a regular file: a link's target path written out as content,
+        // a submodule's commit looked up as a blob. Refusing the tree is the same call the
+        // working-tree scan makes about links: refuse rather than misrepresent.
+        if (!IsFileMode(entry.Mode) && entry.Mode != DirectoryMode)
         {
             throw new InvalidDataException($"tree entry '{entry.Name}' has an unsupported mode '{entry.Mode}'");
         }

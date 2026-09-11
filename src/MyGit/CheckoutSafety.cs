@@ -9,7 +9,7 @@ public static class CheckoutSafety
     /// The paths that make a checkout unsafe. An empty result means the checkout may proceed.
     /// </summary>
     /// <param name="status">The current gaps between HEAD, the index and the working directory.</param>
-    /// <param name="target">Path to blob hash for the tree being checked out.</param>
+    /// <param name="target">The files of the tree being checked out, by path. Only the paths matter.</param>
     /// <remarks>
     /// <para>
     /// A tracked file with uncommitted changes blocks the checkout whether or not the target
@@ -23,9 +23,9 @@ public static class CheckoutSafety
     /// checkout's business - they are not written, not deleted, and not reported.
     /// </para>
     /// </remarks>
-    public static IReadOnlyList<string> BlockingPaths(
+    public static IReadOnlyList<string> BlockingPaths<T>(
         StatusResult status,
-        IReadOnlyDictionary<string, string> target)
+        IReadOnlyDictionary<string, T> target)
     {
         var blocking = new HashSet<string>(StringComparer.Ordinal);
 

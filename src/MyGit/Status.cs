@@ -32,8 +32,9 @@ public sealed record StatusResult(
 public static class Status
 {
     /// <summary>
-    /// Compares the three snapshots. A pure function over three maps of path to blob hash, so
-    /// every case is reachable without building a repository on disk.
+    /// Compares the three snapshots. A pure function over three maps of path to what identifies a
+    /// file - its blob hash and mode in mygit, where a change to either is a change - so every
+    /// case is reachable without building a repository on disk.
     /// </summary>
     /// <remarks>
     /// The staged and not-staged comparisons are independent passes, not branches of one
@@ -42,10 +43,11 @@ public static class Status
     /// An empty <paramref name="head"/> is the no-commits-yet case, not an error - everything
     /// in the index then reads as newly added.
     /// </remarks>
-    public static StatusResult Compare(
-        IReadOnlyDictionary<string, string> head,
-        IReadOnlyDictionary<string, string> index,
-        IReadOnlyDictionary<string, string> workingDirectory)
+    public static StatusResult Compare<T>(
+        IReadOnlyDictionary<string, T> head,
+        IReadOnlyDictionary<string, T> index,
+        IReadOnlyDictionary<string, T> workingDirectory)
+        where T : IEquatable<T>
     {
         var staged = new List<StatusEntry>();
 
@@ -62,7 +64,7 @@ public static class Status
             {
                 staged.Add(new StatusEntry(path, StatusChange.Deleted));
             }
-            else if (committed != stagedHash)
+            else if (!EqualityComparer<T>.Default.Equals(committed, stagedHash))
             {
                 staged.Add(new StatusEntry(path, StatusChange.Modified));
             }
@@ -77,7 +79,7 @@ public static class Status
             {
                 untracked.Add(path);
             }
-            else if (stagedHash != onDisk)
+            else if (!EqualityComparer<T>.Default.Equals(stagedHash, onDisk))
             {
                 notStaged.Add(new StatusEntry(path, StatusChange.Modified));
             }

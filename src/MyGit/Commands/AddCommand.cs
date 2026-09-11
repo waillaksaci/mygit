@@ -1,3 +1,5 @@
+using MyGit.Objects;
+
 namespace MyGit.Commands;
 
 /// <summary>
@@ -38,16 +40,24 @@ public static class AddCommand
             targets.Add((arg, indexPath));
         }
 
+        var entries = Repository.ReadIndex().ToDictionary(static entry => entry.Path, StringComparer.Ordinal);
+
         // Pass 2: every path is known good, so write the blobs.
         var staged = new List<IndexEntry>(targets.Count);
         foreach (var (given, indexPath) in targets)
         {
             var hash = Repository.WriteObject(GitObject.Blob, Repository.ReadWorkingFile(given));
-            staged.Add(new IndexEntry(indexPath, hash));
+
+            // Where the filesystem has no executable bit, a re-add keeps the mode already
+            // staged rather than demoting an executable to 100644 - what Git does with
+            // core.fileMode off.
+            var mode = Repository.WorkingFileMode(given)
+                ?? (entries.TryGetValue(indexPath, out var previous) ? previous.Mode : Tree.FileMode);
+
+            staged.Add(new IndexEntry(indexPath, hash, mode));
         }
 
         // Pass 3: upsert by path - a re-add replaces its line - and write the index once.
-        var entries = Repository.ReadIndex().ToDictionary(static entry => entry.Path, StringComparer.Ordinal);
         foreach (var entry in staged)
         {
             entries[entry.Path] = entry;

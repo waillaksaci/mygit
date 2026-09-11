@@ -35,6 +35,7 @@ public class TreeGuardTests
 
     [Theory]
     [InlineData(Tree.FileMode)]
+    [InlineData(Tree.ExecutableMode)]
     [InlineData(Tree.DirectoryMode)]
     public void A_usable_entry_still_parses(string mode)
     {
@@ -46,16 +47,15 @@ public class TreeGuardTests
     }
 
     /// <summary>
-    /// A symlink, a submodule and an executable are all valid Git, and each would otherwise be
-    /// materialised as a regular file that misrepresents it. Git builds the first three itself;
-    /// the garbage mode it will not.
+    /// A symlink and a submodule are valid Git, and each would otherwise be materialised as a
+    /// regular file that misrepresents it. Git builds both itself; the garbage mode it will not.
+    /// 100755 is not here: executables are supported.
     /// </summary>
     [Theory]
     [InlineData("120000")]
     [InlineData("160000")]
-    [InlineData("100755")]
     [InlineData("10x644")]
-    public void Only_regular_file_and_directory_modes_are_accepted(string mode)
+    public void Only_file_executable_and_directory_modes_are_accepted(string mode)
     {
         var error = Assert.Throws<InvalidDataException>(() => Tree.Deserialize(Body("entry", mode)));
 
@@ -70,10 +70,7 @@ public class TreeGuardTests
     [Fact]
     public void A_tree_containing_mygit_cannot_repoint_a_branch_through_checkout()
     {
-        using var identity = new EnvironmentScope(
-            ("MYGIT_AUTHOR_NAME", "Wail"),
-            ("MYGIT_AUTHOR_EMAIL", "wail@example.com"),
-            ("MYGIT_AUTHOR_DATE", "1788692601 +0300"));
+        using var identity = EnvironmentScope.FixedIdentity();
         using var console = new ConsoleCapture();
         using var repository = new TempRepository();
 
@@ -89,7 +86,7 @@ public class TreeGuardTests
         var metadata = repository.StoreObject(GitObject.Tree, Body("refs", Tree.DirectoryMode, refs));
         var root = repository.StoreObject(GitObject.Tree, Body(".mygit", Tree.DirectoryMode, metadata));
 
-        var author = Signature.FromEnvironment();
+        var author = Signature.AuthorFromEnvironment();
         var commit = repository.StoreObject(GitObject.Commit, Commit.Serialize(new Commit(root, [], author, author, [], "evil\n")));
         repository.WriteRepositoryFile("refs/heads/evil", Encoding.ASCII.GetBytes($"{commit}\n"));
 

@@ -3,14 +3,16 @@
 A Git implementation in C#. MyGit produces Git-compatible serialized objects and interoperates
 with Git for the tested subset.
 
-That subset is regular files and directories, SHA-1, loose objects, and the commands below.
-Within it, blobs, trees and commits are byte-identical to Git's, objects move between the two
-tools in both directions and pass `git fsck --strict`, and diff output matches
+That subset is regular files, executable files and directories, SHA-1, loose objects, and the
+commands below. Within it, blobs, trees and commits are byte-identical to Git's, objects move
+between the two tools in both directions and pass `git fsck --strict`, and diff output matches
 `git diff --no-index` on the tested cases — all checked against real Git by
-[`scripts/verify-against-git.sh`](#scriptsverify-against-gitsh) on every push. Outside the subset
-MyGit refuses rather than approximates: it will not read a tree containing an executable file, a
-symlink or a submodule, and it cannot read packfiles at all. The first of those alone rules out
-reading most real repositories — this one included; see [Limitations](#limitations).
+[`scripts/verify-against-git.sh`](#scriptsverify-against-gitsh) on every push.
+
+**The boundary that matters most is packfiles: MyGit reads loose objects only.** A clone arrives
+as a packfile, so MyGit cannot read a cloned repository at all — see
+[The packfile boundary](#the-packfile-boundary). Outside the subset MyGit also refuses rather
+than approximates: a tree containing a symlink or a submodule is refused.
 
 ## Commands
 
@@ -37,20 +39,21 @@ algorithm.
 ### scripts/verify-against-git.sh
 
 One script runs every comparison against the `git` on your PATH and reports a PASS or FAIL line
-for each of its 69 checks:
+for each of its 100 checks:
 
 | Checks | Compared |
 | ---: | --- |
-| 8 | **Blob hashes.** `mygit hash-object` against `git hash-object`: text with and without a trailing newline, an empty file, binary content containing NUL, a non-ASCII filename, nested paths. |
-| 1 | **Tree hash.** Those eight files staged identically in both tools, `mygit write-tree` against `git write-tree` — nested directories, and `sub.txt` beside a directory `sub`, the ordering case that is easy to get wrong. |
-| 2 | **Commit hashes.** A root commit and a commit with a parent, with a fixed identity and date: `.mygit/refs/heads/main` against `git rev-parse HEAD`. |
-| 15 | **Git reads MyGit.** Every object MyGit wrote is copied into a fresh Git repository. `git cat-file -p` must succeed on each, and `git cat-file <type>` must return exactly the bytes MyGit stored. |
-| 1 | **`git fsck --strict`** over those objects, walking from MyGit's commit. |
-| 32 | **MyGit reads Git.** Every object Git wrote — sixteen, including a Git-made merge commit with a non-ASCII author and a multi-paragraph message — is copied into a fresh MyGit repository. For each: `mygit cat-file -t` and `-s` against Git's, and `mygit cat-file -p` against `git cat-file <type>`, byte for byte. |
-| 10 | **Unified diff.** The ten cases listed below, `mygit diff` against `git diff --no-index`, compared from the `---` line on. |
+| 9 | **Blob hashes.** `mygit hash-object` against `git hash-object`: text with and without a trailing newline, an empty file, binary content containing NUL, a non-ASCII filename, nested paths, an executable. |
+| 1 | **Tree hash.** Those nine files staged identically in both tools, `mygit write-tree` against `git write-tree` — nested directories, `sub.txt` beside a directory `sub` (the ordering case that is easy to get wrong), and one file staged from mode `0700`, which both tools must record as `100755`. |
+| 4 | **Commit hashes.** A root commit; a commit with a parent; a commit that flips modes both ways, `100755` to `100644` and back; and a commit whose author and committer differ in every field. `.mygit/refs/heads/main` against `git rev-parse HEAD` each time. |
+| 23 | **Git reads MyGit.** Every object MyGit wrote is copied into a fresh Git repository. `git cat-file -p` must succeed on each, and `git cat-file <type>` must return exactly the bytes MyGit stored. |
+| 1 | **`git fsck --strict`** over those objects, walking from MyGit's last commit. |
+| 48 | **MyGit reads Git.** Every object Git wrote — twenty-four, including a Git-made merge commit with a non-ASCII author and a multi-paragraph message — is copied into a fresh MyGit repository. For each: `mygit cat-file -t` and `-s` against Git's, and `mygit cat-file -p` against `git cat-file <type>`, byte for byte. |
+| 2 | **Round trip through checkout.** MyGit checks out Git's HEAD commit: `mygit write-tree` afterwards must give Git's own tree hash, and the executable bits Git's tree records must be set and cleared on disk. |
+| 12 | **Unified diff.** The ten cases listed below plus two for modes — a mode change alone, and a mode change with a content change — `mygit diff` against `git diff --no-index`. The whole output is compared; Git's header paths are rewritten to MyGit's and its `index` line dropped. |
 
 ```bash
-scripts/verify-against-git.sh                      # from any directory; exits 0 only if all 69 pass
+scripts/verify-against-git.sh                      # from any directory; exits 0 only if all 100 pass
 MYGIT=path/to/mygit scripts/verify-against-git.sh  # test a prebuilt binary instead of building one
 ```
 
@@ -59,14 +62,17 @@ checkout, so it also needs the .NET SDK. It works in a temporary directory that 
 exit, and switches off the machine's Git configuration for the run: a `commit.gpgsign` in
 someone's `~/.gitconfig` would otherwise change every commit hash. It never pipes away an exit
 status — a check that fails, or a command that fails between checks, makes the script exit
-non-zero and names what failed. Breaking tree ordering in `src/` fails the tree check, both
-commit checks and the fsck check, with Git itself reporting `treeNotSorted`. Breaking the
-`@@ -0,0` rule fails the two empty-file diff cases.
+non-zero and names what failed. Breaking tree ordering in `src/` fails seven checks — the tree,
+all four commits, the fsck check with Git itself reporting `treeNotSorted`, and the checkout round
+trip. Breaking the `@@ -0,0` rule fails the two empty-file diff cases. Making checkout ignore the
+tree's mode fails only the executable-bit check; ignoring `MYGIT_COMMITTER_*` fails only the
+distinct-committer commit.
 
-What it does not cover: `status`, `checkout`, `branch` and `log` produce no bytes Git can be asked
-to agree with, so they are held to the test suite alone; and the diff cases exercise the
-working-tree form of `mygit diff`, not `--staged` or commit-to-commit. It covers only the tested
-subset — which is the point of the headline's wording.
+What it does not cover: `status`, `branch` and `log` produce no bytes Git can be asked to agree
+with, and `checkout` only through the round trip above, so they are held to the test suite; the
+diff cases exercise the working-tree form of `mygit diff`, not `--staged` or commit-to-commit;
+and every object exchanged is loose. It covers only the tested subset — which is the point of the
+headline's wording.
 
 `.github/workflows/ci.yml` runs the build, the test suite and this script on every push and pull
 request, on Ubuntu with the runner's own Git.
@@ -102,18 +108,20 @@ cp -R .mygit/objects/* .git/objects/
 git fsck --strict           # exit 0
 ```
 
-`MYGIT_AUTHOR_NAME`, `MYGIT_AUTHOR_EMAIL` and `MYGIT_AUTHOR_DATE` exist for exactly this reason.
-They take the same values as their `GIT_*` counterparts, including the
-`<unix seconds> <+hhmm>` date format, so one value can be given to both tools. A malformed date
-is a fatal error rather than a silent fall back to the current time — otherwise a hash mismatch
-would look like a serialisation bug.
+`MYGIT_AUTHOR_NAME`, `MYGIT_AUTHOR_EMAIL` and `MYGIT_AUTHOR_DATE` exist for exactly this reason,
+with `MYGIT_COMMITTER_NAME`, `MYGIT_COMMITTER_EMAIL` and `MYGIT_COMMITTER_DATE` beside them; each
+committer variable left unset takes the author's value. They take the same values as their
+`GIT_*` counterparts, including the `<unix seconds> <+hhmm>` date format, so one value can be
+given to both tools. A malformed date is a fatal error rather than a silent fall back to the
+current time — otherwise a hash mismatch would look like a serialisation bug.
 
 **Diff output, against Git.** There is no hash to compare for a diff, so the unified output is
 compared as text against `git diff --no-index`. Ten hand-picked cases, all run by the script, are
-byte-identical: a change mid-file, at the first line, at the last line, two changes far enough
-apart to need separate hunks, two close enough to merge, a pure insertion, a pure deletion, a
-file with no trailing newline, and insertion into and deletion down to an empty file — the last
-two being the `@@ -0,0 +1,3 @@` zero-count rule that is easy to get wrong.
+byte-identical apart from Git's `index` line: a change mid-file, at the first line, at the last
+line, two changes far enough apart to need separate hunks, two close enough to merge, a pure
+insertion, a pure deletion, a file with no trailing newline, and insertion into and deletion
+down to an empty file — the last two being the `@@ -0,0 +1,3 @@` zero-count rule that is easy to
+get wrong. Two more cover modes: a mode change alone, and one with a content change.
 
 ### In the test suite
 
@@ -131,7 +139,7 @@ constants, and five commit objects that Git authored are stored under
 itself an assertion.
 
 ```bash
-dotnet test        # 247 tests
+dotnet test        # 263 tests
 ```
 
 ## On-disk layout
@@ -139,7 +147,7 @@ dotnet test        # 247 tests
 ```
 .mygit/
   HEAD                  ref: refs/heads/main\n
-  index                 <path>,<hash>\n per staged file, sorted by path
+  index                 <path>,<hash>,<mode>\n per staged file, sorted by path
   objects/
     95/                 first two hex characters of the hash
       d09f2b...         remaining 38, zlib-compressed object
@@ -153,6 +161,11 @@ Objects are split across 256 directories by the first byte of their hash. A sing
 directory holding every object in a repository degrades badly on most filesystems once it holds
 tens of thousands of entries; the fan-out keeps each directory small. MyGit uses Git's layout
 because it has to — the files must be readable in place by Git.
+
+The index is MyGit's own format, not Git's. Its fields are split from the right, because a path
+may contain commas and a hash or mode may not. An index written before modes were recorded has
+two fields per line, `<path>,<hash>`; such a line reads as mode `100644`, and the next write
+adds the third field.
 
 ## Object formats
 
@@ -168,7 +181,8 @@ serialised total.
 <mode> <name>\0<20 raw bytes of hash>
 ```
 
-The mode is `100644` for a file and `40000` for a directory, with no leading zero. The hash is
+The mode is `100644` for a file, `100755` for an executable file, and `40000` for a directory,
+with no leading zero. The hash is
 20 raw bytes, never the 40 hex characters — writing the hex text is the most common way to get
 this wrong, and it produces an object Git will not read. Entries sort by name over their UTF-8
 bytes, with a directory compared as though its name ended in `/`; that is why `sub.txt` sorts
@@ -231,9 +245,9 @@ confined to the test project.
 
 ```bash
 dotnet build                              # solution: src/MyGit and MyGit.Tests
-dotnet test                               # 247 tests, about a second
+dotnet test                               # 263 tests, about a second
 dotnet run --project src/MyGit -- <cmd>   # run a command
-scripts/verify-against-git.sh             # 69 checks against real Git
+scripts/verify-against-git.sh             # 100 checks against real Git
 ```
 
 Most of that second is the exhaustive diff sweep; the rest of the suite runs in milliseconds.
@@ -247,42 +261,63 @@ otherwise let concurrent tests corrupt each other's results.
 
 Found rather than avoided. Each was measured.
 
+### The packfile boundary
+
+MyGit reads and writes loose objects only — one zlib file per object. Git stores most objects
+in packfiles instead, and **a clone always arrives as one**: cloning this repository gives 0 loose
+objects and 167 in a single pack, and `mygit cat-file` on its HEAD commit answers
+`fatal: not a valid object name`. Git also packs a local repository's loose objects once enough
+accumulate (`git gc`, which many commands run automatically). So MyGit can read what it wrote
+itself, and Git objects that happen to be loose — every "MyGit reads Git" result in this README
+comes from copying loose objects across — but not a repository as it is normally found.
+Everything else in this section is narrower than that.
+
+With loose objects copied across, MyGit reads this repository's whole history: it checks out
+the Phase 13 commit, whose tree records `scripts/verify-against-git.sh` as `100755`, restores the
+script's executable bit, and writes back the tree hash Git gave it.
+
 ### Not implemented
 
+- Packfiles, above: nothing packed can be read, and nothing is delta-compressed.
 - No `.gitignore` support. `add` stages exactly the paths it is given.
-- Loose objects only. No packfiles, so nothing can be read from a packed repository, and nothing
-  is delta-compressed.
 - No merge, remotes, tags, rebase, reset, revert, or stash.
 - `add` only adds. Staging a deletion is not possible; removing a file from the working tree
   leaves its entry in the index.
 - SHA-1 only. SHA-256 repositories are not supported.
-- File modes are always `100644` when MyGit writes. The executable bit is not recorded.
-- **MyGit cannot read a Git tree that contains an executable file** — which is most real
-  repositories. Git records any file with its executable bit set as mode `100755`, and MyGit
-  refuses every tree entry whose mode is not `100644` or `40000`: reading `100755` as `100644`
-  would drop the bit on checkout and change the tree hash on the next commit. This repository is
-  the example. Since `scripts/verify-against-git.sh` was committed as `100755`, MyGit cannot read
-  its own history from that commit on. With Git's objects copied into a MyGit repository, `log`
-  still walks every commit (it reads commits, not trees) and `diff` between the Phase 10 and
-  Phase 11 commits works, but anything that reads the Phase 13 tree stops with
-  `fatal: corrupt tree 737f7de…: tree entry 'verify-against-git.sh' has an unsupported mode '100755'`.
-  (That experiment worked only because this repository's objects happen to be loose in the
-  working copy — a clone from GitHub arrives as a packfile, and is unreadable for that reason
-  first.)
-- Symlinks (`120000`) and submodules (`160000`) in a tree are refused the same way, rather than
+- Of a file's permissions, only the owner's execute bit is recorded — as mode `100755` — which
+  is exactly what Git records. On Windows, which has no such bit, `add` keeps the mode already
+  staged (a new file stages as `100644`), as Git does with `core.fileMode` off; that path has
+  no test, because the suite runs where the bit exists.
+- Symlinks (`120000`) and submodules (`160000`) in a tree are refused when read, rather than
   materialised as a regular file holding a link path or a commit hash.
-- Symlinks in the working tree are not tracked, and are never followed. The scan neither
-  follows nor reports them: following a directory link risks a cycle, and reading a file link
-  would store the *target's* content under mode `100644`, where Git stores mode `120000`
-  holding the link path. `add` refuses a link, and any path through one
-  (`'sub/a.txt' is beyond a symbolic link 'sub'`). `checkout` refuses before changing anything
-  if a path it would write or delete passes through a link, and `status` and `diff` treat such a
-  path as absent. Each existing path component is inspected on disk; the one gap left is a link
-  created concurrently, between that check and the write.
+- Symlinks in the working tree are not tracked, and not followed. The scan neither follows nor
+  reports them: following a directory link risks a cycle, and reading a file link would store
+  the *target's* content under mode `100644`, where Git stores mode `120000` holding the link
+  path. `add` refuses a link, and any path through one
+  (`'sub/a.txt' is beyond a symbolic link 'sub'`); `checkout` refuses when a path it would write
+  or delete passes through one; `status` and `diff` treat such a path as absent.
 - Empty directories are not reported, matching Git, which has no way to represent them.
 - `.gitattributes` diff drivers are not supported. The hunk-header section heading uses Git's
   default rule only: the nearest preceding line whose first character is an ASCII letter, `_`,
   or `$`.
+
+### What the safety checks guarantee
+
+Stated precisely, because each is weaker than it might sound.
+
+- **Symlinks.** A link that already exists in the working tree when a command inspects the path
+  is refused, never followed. Each existing component of the path is examined on disk, and
+  then the file is opened by path in a separate call. Nothing prevents another process from
+  replacing a component with a link between the check and the use, so the guards are not proof
+  against a concurrent attacker with write access to the working tree. Closing that window
+  needs the path walked with directory handles — `openat` with `O_NOFOLLOW` — which .NET does
+  not expose portably.
+- **`checkout` is not atomic.** It decides everything it can before writing: the working-tree
+  safety check, the link check, and parsing every tree in the target. But blobs are read, and
+  files deleted and written, one at a time. A failure partway — a missing or corrupt blob, a
+  full disk — leaves the files already written switched while the index and `HEAD` still name
+  the old branch. With a missing blob, `a.txt` was switched and `b.txt` was not, and `status`
+  then reported `a.txt` as modified.
 
 ### Deliberate divergences from Git
 
@@ -318,9 +353,15 @@ Found rather than avoided. Each was measured.
   does not. Measured over 200 random file pairs: 23 produced different output, and all 23 had
   identical edit counts. The output stays minimal and applies cleanly — the disagreement is only
   about which of several identical lines is called the inserted one.
-- `diff` output omits Git's `diff --git`, `index` and `new file mode` preamble lines. It is
-  human-readable but **not consumable by `git apply`**, which needs those headers for modes and
-  renames.
+- `diff` writes Git's `diff --git` line and its mode lines (`new file mode`, `deleted file mode`,
+  `old mode`/`new mode`), but not the `index <old>..<new>` line: Git abbreviates those hashes to
+  whatever length is unique in the whole object store, a property of the repository rather than
+  of the two files. Whether `git apply` accepts MyGit's output has not been tested, so it should
+  not be assumed.
+- `diff` has no rename detection. A file moved with its content unchanged shows as a deletion
+  and an addition, where Git's default output says `rename from`/`rename to`.
+- `diff` does not quote paths. Git writes a non-ASCII name as `"a/caf\303\251.txt"`; MyGit writes
+  `a/café.txt`.
 - Unknown commit headers are preserved but re-emitted after `committer`. That is where every Git
   version observed places `gpgsig`, `encoding` and `mergetag`, and those round-trip exactly, but
   it is an assumption rather than a proof. A producer that emitted an unknown header before

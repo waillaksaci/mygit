@@ -48,7 +48,7 @@ public class IndexFormatTests
         AddCommand.Execute(["a.txt"]);
 
         var hash = GitObject.ComputeHash(GitObject.Blob, "two"u8);
-        Assert.Equal($"a.txt,{hash}\n", Encoding.UTF8.GetString(repository.ReadRepositoryFile("index")));
+        Assert.Equal($"a.txt,{hash},100644\n", Encoding.UTF8.GetString(repository.ReadRepositoryFile("index")));
     }
 
     /// <summary>

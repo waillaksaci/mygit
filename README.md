@@ -38,8 +38,8 @@ algorithm.
 
 ### scripts/verify-against-git.sh
 
-One script runs every comparison against the `git` on your PATH and reports a PASS or FAIL line
-for each of its 100 checks:
+[One script](scripts/verify-against-git.sh) runs every comparison against the `git` on your PATH and
+reports a PASS or FAIL line for each of its 100 checks:
 
 | Checks | Compared |
 | ---: | --- |
@@ -74,12 +74,12 @@ diff cases exercise the working-tree form of `mygit diff`, not `--staged` or com
 and every object exchanged is loose. It covers only the tested subset — which is the point of the
 headline's wording.
 
-`.github/workflows/ci.yml` runs the build, the test suite and this script on every push and pull
-request, on Ubuntu with the runner's own Git. It has been observed green, not just configured: run
-34621386573, for commit `a1dbf7f`, built with no warnings, passed all 263 tests of that commit
-with none skipped — so the symlink and executable-bit tests ran on Linux too — and passed all 100
-checks against Git 2.55.0. A README cannot report the run of the commit that contains it; for
-anything later, the Actions tab is the record.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the build, the test suite and this
+script on every push and pull request, on Ubuntu with the runner's own Git. It has been observed
+green, not just configured: run 34621386573, for commit `a1dbf7f`, built with no warnings, passed
+all 263 tests of that commit with none skipped — so the symlink and executable-bit tests ran on
+Linux too — and passed all 100 checks against Git 2.55.0. A README cannot report the run of the
+commit that contains it; for anything later, the Actions tab is the record.
 
 ### By hand
 
@@ -145,6 +145,39 @@ itself an assertion.
 ```bash
 dotnet test        # 268 tests
 ```
+
+### When a check verified nothing
+
+Eight times a check reported a pass that meant nothing. Each was found by accident, and none
+would have been found by running the suite again.
+
+- **An empty zlib stream that was zero bytes.** `ZLibStream` emits nothing when nothing is
+  written. The round-trip test passed because the decompressor accepted its own broken output;
+  Git called the same file a truncated stream.
+- **`| tail -2` swallowing an exit code.** The comparison's status became `tail`'s, which always
+  succeeds, so that check could not fail. `verify-against-git.sh` now pipes nothing whose status
+  matters.
+- **A missing `ProjectReference` that still built.** The test project had no reference to
+  `src/MyGit` and compiled anyway, against a `mygit.dll` already sitting in its output
+  directory — green against code that was no longer being built.
+- **A diff of two identical error messages.** Expected and actual were produced by the same
+  path, so the assertion held whatever the code under test did.
+- **A purity grep matching its own subject.** A grep meant to prove a file made no filesystem
+  calls matched the comment naming the call it was looking for.
+- **A fixture-copy rule that would have made two theories vacuously green.** Both theories
+  enumerate `MyGit.Tests/testdata/`. With the files not copied beside the test binary the
+  enumeration is empty, and a theory with no cases passes.
+- **A stale binary.** After a deliberate break failed to compile, `dotnet test --no-build` ran
+  the previous build, and the break harness reported the break as caught.
+- **A README break example that would have reported a non-break as uncaught.** The published
+  substitution no longer matched the file it named, so nothing was broken. The suite then passed
+  for the ordinary reason, and the verdict — NOT CAUGHT — read as an indictment of the check.
+
+The pattern is the same every time: the check ran, reported success, and was measuring something
+other than the thing it was named after. A green suite is evidence only about checks that have
+been seen to fail. That is what [`scripts/check-break.sh`](#building-and-testing) is for, and why
+it refuses to report CAUGHT or NOT CAUGHT at all — reporting INVALID instead — when the run would
+not prove either. The last two above are states it now blocks outright.
 
 ## On-disk layout
 
@@ -254,13 +287,13 @@ dotnet run --project src/MyGit -- <cmd>   # run a command
 scripts/verify-against-git.sh             # 100 checks against real Git
 ```
 
-`scripts/check-break.sh` proves a check can fail: it applies one deliberate break to a source
-file, rebuilds, runs the suite, and restores the file in an exit trap. It reports CAUGHT only when
-every expected test failed, and refuses to run the suite at all — reporting INVALID — when the
-result would mean nothing: the unbroken tree is not green, the break matched nothing or does not
-compile, or the binary the tests load did not change. A harness without those gates once
-reported a break as caught after it had failed to compile, having quietly run the previous
-binary.
+[`scripts/check-break.sh`](scripts/check-break.sh) proves a check can fail: it applies one
+deliberate break to a source file, rebuilds, runs the suite, and restores the file in an exit trap.
+It reports CAUGHT only when every expected test failed, and refuses to run the suite at all —
+reporting INVALID — when the result would mean nothing: the unbroken tree is not green, the break
+matched nothing or does not compile, or the binary the tests load did not change. A harness without
+those gates once reported a break as caught after it had failed to compile, having quietly run the
+previous binary.
 
 ```bash
 scripts/check-break.sh --expect A_distinct_committer src/MyGit/Commands/CommitCommand.cs \

@@ -76,9 +76,9 @@ headline's wording.
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the build, the test suite and this
 script on every push and pull request, on Ubuntu with the runner's own Git. It has been observed
-green, not just configured: run 34621386573, for commit `a1dbf7f`, built with no warnings, passed
-all 263 tests of that commit with none skipped — so the symlink and executable-bit tests ran on
-Linux too — and passed all 100 checks against Git 2.55.0. A README cannot report the run of the
+green, not just configured: run 52722807866, for commit `f2bc3f9`, built with no warnings, passed
+all 268 tests of that commit with none skipped — so the symlink and executable-bit tests ran on
+Linux too — and passed all 100 checks against Git 2.56.1. A README cannot report the run of the
 commit that contains it; for anything later, the Actions tab is the record.
 
 ### By hand
